@@ -1417,6 +1417,10 @@ fieldset {
 .disclosure[open] > summary {
   margin-bottom: 8px;
 }
+/* Space between the blocks inside an open disclosure (steps, hints, lists, buttons). */
+.disclosure > :not(summary) + * {
+  margin-top: 12px;
+}
 
 .sticky-actions {
   display: flex;
