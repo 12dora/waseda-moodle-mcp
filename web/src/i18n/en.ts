@@ -10,6 +10,7 @@ export const en = {
 
   'common.loading': 'Loading',
   'common.updating': 'Updating…',
+  'common.moodleBusyRetrying': 'Moodle is busy. Retrying automatically.',
   'common.retry': 'Retry',
   'common.cancel': 'Cancel',
   'common.close': 'Close',
@@ -535,7 +536,7 @@ export const en = {
   'error.moodle_maintenanceUntil':
     'Waseda Moodle is under maintenance (until about {until} JST, according to its notice). Try again after that.',
   'error.moodle_maintenance': 'Waseda Moodle is under maintenance. Try again after the maintenance ends.',
-  'error.moodle_busy': 'Moodle is still working through earlier requests. Try again in a minute.',
+  'error.moodle_busy': 'Moodle is busy. Try again shortly.',
   'error.budget_exceeded':
     'This request needs too many Moodle calls at once. Narrow it (one course or fewer days) and try again.',
 
@@ -607,6 +608,7 @@ export const en = {
   'stats.failures.empty': 'No failures in this range.',
   'stats.failure.needs_reconnect': 'Reconnect needed',
   'stats.failure.moodle_unavailable': 'Moodle unavailable / timeout',
+  'stats.failure.moodle_busy': 'Moodle busy',
   'stats.failure.mail_unavailable': 'Mail unavailable',
   'stats.failure.invalid_input': 'Invalid input',
   'stats.failure.forbidden': 'Not allowed / not found',

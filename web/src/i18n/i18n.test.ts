@@ -27,6 +27,20 @@ describe('dictionaries', () => {
     });
   }
 
+  it('has the busy-Moodle texts in every language', () => {
+    for (const lang of LANGS) {
+      const d = DICTIONARIES[lang];
+      expect(d['common.moodleBusyRetrying'], lang).toBeTruthy();
+      expect(d['stats.failure.moodle_busy'], lang).toBeTruthy();
+    }
+    expect(en['common.moodleBusyRetrying']).toBe('Moodle is busy. Retrying automatically.');
+    expect(DICTIONARIES.ja['common.moodleBusyRetrying']).toBe('Moodle が混み合っています。自動で再試行します。');
+    expect(DICTIONARIES['zh-CN']['common.moodleBusyRetrying']).toBe('Moodle 繁忙，将自动重试。');
+    expect(en['stats.failure.moodle_busy']).toBe('Moodle busy');
+    expect(DICTIONARIES.ja['stats.failure.moodle_busy']).toBe('Moodle 混雑');
+    expect(DICTIONARIES['zh-CN']['stats.failure.moodle_busy']).toBe('Moodle 繁忙');
+  });
+
   it('has a label for the superseded action status and audit entry', () => {
     for (const lang of LANGS) {
       expect(DICTIONARIES[lang]['actions.status.superseded'], lang).toBeTruthy();

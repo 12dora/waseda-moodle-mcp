@@ -11,6 +11,7 @@ export const zhCN: Dictionary = {
 
   'common.loading': '加载中',
   'common.updating': '正在更新…',
+  'common.moodleBusyRetrying': 'Moodle 繁忙，将自动重试。',
   'common.retry': '重试',
   'common.cancel': '取消',
   'common.close': '关闭',
@@ -521,7 +522,7 @@ export const zhCN: Dictionary = {
   'error.moodle_unavailable': '暂时无法访问 Waseda Moodle，可能正在繁忙或维护中。请几分钟后重试。',
   'error.moodle_maintenanceUntil': 'Waseda Moodle 正在维护（据公告约至 {until}）。请在此之后重试。',
   'error.moodle_maintenance': 'Waseda Moodle 正在维护。请在维护结束后重试。',
-  'error.moodle_busy': 'Moodle 仍在处理之前的请求。请约一分钟后重试。',
+  'error.moodle_busy': 'Moodle 繁忙，请稍后重试。',
   'error.budget_exceeded': '此请求一次需要调用 Moodle 的次数过多。请缩小范围（单门课程或更短的时间段）后重试。',
 
   'stats.title': '使用统计',
@@ -592,6 +593,7 @@ export const zhCN: Dictionary = {
   'stats.failures.empty': '此期间没有失败。',
   'stats.failure.needs_reconnect': '需要重新连接',
   'stats.failure.moodle_unavailable': 'Moodle 不可用 / 超时',
+  'stats.failure.moodle_busy': 'Moodle 繁忙',
   'stats.failure.mail_unavailable': '邮箱不可用',
   'stats.failure.invalid_input': '输入无效',
   'stats.failure.forbidden': '无权限 / 未找到',

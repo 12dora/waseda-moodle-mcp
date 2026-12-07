@@ -39,6 +39,19 @@ function detailedText(e: ApiError, t: Translate): string | null {
   return t('error.moodle_maintenance');
 }
 
+/** Wait before the first load retries a `moodle_busy` answer: the server's `retryAfter` seconds, default 30, kept within 5–60. */
+const BUSY_DEFAULT_S = 30;
+const BUSY_MIN_S = 5;
+const BUSY_MAX_S = 60;
+
+/** Milliseconds to wait before asking again when `e` is Moodle's "busy" answer; null for every other error. */
+export function moodleBusyDelayMs(e: unknown): number | null {
+  if (!(e instanceof ApiError) || e.code !== 'moodle_busy') return null;
+  const { retryAfter } = detailsOf(e);
+  const seconds = typeof retryAfter === 'number' && Number.isFinite(retryAfter) ? retryAfter : BUSY_DEFAULT_S;
+  return Math.min(BUSY_MAX_S, Math.max(BUSY_MIN_S, seconds)) * 1000;
+}
+
 /** User-facing text for any thrown value: known codes are localized, otherwise the (safe) server message. */
 export function errorText(e: unknown, t: Translate): string {
   if (e instanceof ApiError) {

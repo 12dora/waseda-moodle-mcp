@@ -71,7 +71,7 @@ export function DuePage() {
     <>
       <PageHeader title={t('due.title')} desc={t('due.window')} />
       <ScopeBanner />
-      {due.loading && !due.data && <PageLoading label={t('common.loading')} />}
+      {due.loading && !due.data && <PageLoading label={t('common.loading')} busy={due.busyRetrying} />}
       {due.error != null && <ErrorBox error={due.error} onRetry={due.reload} />}
       {due.data && (
         <>

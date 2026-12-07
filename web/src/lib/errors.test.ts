@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ApiError } from '../api/client';
 import { DICTIONARIES, LANGS, type Translate, translate } from '../i18n/core';
 import { en } from '../i18n/en';
-import { errorText, serverMessageText } from './errors';
+import { errorText, moodleBusyDelayMs, serverMessageText } from './errors';
 
 const t: Translate = (key, vars) => translate(en, key, vars);
 const SUPERSEDED = 'Another action for the same target already ran. Prepare it again if you still need it.';
@@ -71,12 +71,15 @@ describe('errorText next steps', () => {
     expect(errorText(new ApiError(502, 'moodle_unavailable', 'x'), t)).toBe(en['error.moodle_unavailable']);
   });
 
-  it('a busy Moodle session (moodle_busy) reads calmly in every language: wait a minute', () => {
+  it('a busy Moodle session (moodle_busy) reads calmly in every language: try again shortly', () => {
     const busy = new ApiError(503, 'moodle_busy', 'x', body({ code: 'moodle_busy', retryAfter: 90 }));
-    expect(errorText(busy, t)).toBe(en['error.moodle_busy']);
+    expect(errorText(busy, t)).toBe('Moodle is busy. Try again shortly.');
+    expect(DICTIONARIES.ja['error.moodle_busy']).toBe(
+      'Moodle が混み合っています。しばらくしてから再試行してください。',
+    );
+    expect(DICTIONARIES['zh-CN']['error.moodle_busy']).toBe('Moodle 繁忙，请稍后重试。');
     for (const lang of LANGS) {
-      const text = DICTIONARIES[lang]['error.moodle_busy'];
-      expect(text.split(/[.。]/).filter((s) => s.trim()).length, lang).toBe(2);
+      expect(DICTIONARIES[lang]['error.moodle_busy'], lang).not.toBe(DICTIONARIES[lang]['error.moodle_unavailable']);
     }
   });
 
@@ -89,5 +92,34 @@ describe('errorText next steps', () => {
     }
     expect(en['error.needs_reconnect']).toContain('extension');
     expect(en['error.needs_reconnect']).toContain('Connect page');
+  });
+});
+
+describe('moodleBusyDelayMs', () => {
+  const busy = (retryAfter?: unknown) =>
+    new ApiError(503, 'moodle_busy', 'x', { error: { code: 'moodle_busy', retryAfter } });
+
+  it('waits the retryAfter seconds the server sent', () => {
+    expect(moodleBusyDelayMs(busy(20))).toBe(20_000);
+    expect(moodleBusyDelayMs(busy(7.5))).toBe(7_500);
+  });
+
+  it('defaults to 30 s without a usable retryAfter', () => {
+    expect(moodleBusyDelayMs(new ApiError(503, 'moodle_busy', 'x'))).toBe(30_000);
+    expect(moodleBusyDelayMs(busy(undefined))).toBe(30_000);
+    expect(moodleBusyDelayMs(busy('soon'))).toBe(30_000);
+    expect(moodleBusyDelayMs(busy(Number.NaN))).toBe(30_000);
+  });
+
+  it('keeps the wait within 5-60 s', () => {
+    expect(moodleBusyDelayMs(busy(0))).toBe(5_000);
+    expect(moodleBusyDelayMs(busy(-3))).toBe(5_000);
+    expect(moodleBusyDelayMs(busy(600))).toBe(60_000);
+  });
+
+  it('is null for every other error', () => {
+    expect(moodleBusyDelayMs(new ApiError(502, 'moodle_unavailable', 'x'))).toBeNull();
+    expect(moodleBusyDelayMs(new ApiError(0, 'network', 'x'))).toBeNull();
+    expect(moodleBusyDelayMs(new Error('boom'))).toBeNull();
   });
 });

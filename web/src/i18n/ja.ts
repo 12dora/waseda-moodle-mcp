@@ -11,6 +11,7 @@ export const ja: Dictionary = {
 
   'common.loading': '読み込み中',
   'common.updating': '更新中…',
+  'common.moodleBusyRetrying': 'Moodle が混み合っています。自動で再試行します。',
   'common.retry': '再試行',
   'common.cancel': 'キャンセル',
   'common.close': '閉じる',
@@ -540,7 +541,7 @@ export const ja: Dictionary = {
   'error.moodle_maintenanceUntil':
     'Waseda Moodle はメンテナンス中です（告知によると {until} 頃まで）。終了後に再試行してください。',
   'error.moodle_maintenance': 'Waseda Moodle はメンテナンス中です。メンテナンス終了後に再試行してください。',
-  'error.moodle_busy': 'Moodle が前のリクエストを処理中です。1 分ほどしてから再試行してください。',
+  'error.moodle_busy': 'Moodle が混み合っています。しばらくしてから再試行してください。',
   'error.budget_exceeded':
     '一度に必要な Moodle への呼び出しが多すぎます。対象を絞って（1 つのコース、短い期間など）再試行してください。',
 
@@ -612,6 +613,7 @@ export const ja: Dictionary = {
   'stats.failures.empty': 'この期間の失敗はありません。',
   'stats.failure.needs_reconnect': '再接続が必要',
   'stats.failure.moodle_unavailable': 'Moodle に接続できない／タイムアウト',
+  'stats.failure.moodle_busy': 'Moodle 混雑',
   'stats.failure.mail_unavailable': 'メール接続不可',
   'stats.failure.invalid_input': '入力が不正',
   'stats.failure.forbidden': '権限なし／見つからない',

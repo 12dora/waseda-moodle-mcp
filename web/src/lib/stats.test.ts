@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { UsageStats } from '../api/types';
+import { DICTIONARIES, LANGS, type MessageKey } from '../i18n/core';
 import {
   barPath,
   barSlots,
@@ -51,6 +52,7 @@ const tool = (over: Partial<UsageStats['tools'][number]> = {}): UsageStats['tool
   failures: {
     needs_reconnect: 0,
     moodle_unavailable: 0,
+    moodle_busy: 0,
     mail_unavailable: 0,
     invalid_input: 0,
     forbidden: 0,
@@ -231,6 +233,16 @@ describe('vocabulary order', () => {
   it('lists every failure class and latency bucket once', () => {
     expect(Object.keys(tool().failures).sort()).toEqual([...FAILURE_CLASSES].sort());
     expect(Object.keys(tool().latency).sort()).toEqual([...LATENCY_BUCKETS].sort());
+  });
+});
+
+describe('failure labels', () => {
+  it('every failure class has a label in every language', () => {
+    for (const lang of LANGS) {
+      for (const c of FAILURE_CLASSES) {
+        expect(DICTIONARIES[lang][`stats.failure.${c}` as MessageKey], `${lang}:${c}`).toBeTruthy();
+      }
+    }
   });
 });
 

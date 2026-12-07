@@ -86,7 +86,7 @@ function UpcomingCard() {
   const items = due.data ? outstandingItems(due.data.items) : [];
   return (
     <Card title={t('overview.due.title')} actions={<Link to="/due">{t('overview.due.viewAll')}</Link>}>
-      {due.loading && <Spinner label={t('common.loading')} />}
+      {due.loading && <Spinner label={t('common.loading')} busy={due.busyRetrying} />}
       {due.error != null && <ErrorBox error={due.error} onRetry={due.reload} />}
       {due.data && items.length === 0 && <EmptyState>{t('due.empty')}</EmptyState>}
       {items.length > 0 && (
@@ -114,7 +114,7 @@ function TodayCard() {
   const note = day ? notesText(day.notes, { t, lang }) : '';
   return (
     <Card title={t('overview.today.title')} actions={<Link to="/timetable">{t('nav.timetable')}</Link>}>
-      {today.loading && <Spinner label={t('common.loading')} />}
+      {today.loading && <Spinner label={t('common.loading')} busy={today.busyRetrying} />}
       {today.error != null && <ErrorBox error={today.error} onRetry={today.reload} />}
       {note && <p className="tt-note">{note}</p>}
       {today.data && !day?.classes.length && <EmptyState>{t('overview.today.empty')}</EmptyState>}
@@ -136,7 +136,7 @@ function UpdatesCard() {
   const items = updates.data?.updates.slice(0, 5) ?? [];
   return (
     <Card title={t('overview.updates.title')}>
-      {updates.loading && <Spinner label={t('common.loading')} />}
+      {updates.loading && <Spinner label={t('common.loading')} busy={updates.busyRetrying} />}
       {updates.error != null && <ErrorBox error={updates.error} onRetry={updates.reload} />}
       {updates.data?.updates.length === 0 && <EmptyState>{t('overview.updates.empty')}</EmptyState>}
       {items.length > 0 && (
