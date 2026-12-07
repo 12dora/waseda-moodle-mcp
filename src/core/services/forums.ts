@@ -5,6 +5,7 @@ import { InvalidInput, MoodleError, NotFound } from '../errors';
 import { decodeEntities, htmlToMarkdown } from '../html';
 import { fromTs } from '../time';
 import type { Discussion, DiscussionSummary, IsoJst } from '../types';
+import { dropForumLists } from './forum-lists';
 import { loadPosts, type MappedPosts } from './forums-posts';
 import { callsLeft, courseNameMap, getCourseModule, pickLang } from './shared';
 
@@ -337,6 +338,34 @@ function postsForId(posts: MappedPosts['posts'], discussionId: number, postId?: 
   return parent && parent.id !== target.id ? [parent, target] : [target];
 }
 
+interface DiscussionForumIds {
+  forumType: ForumType;
+  forumCmid?: number;
+  /** From the posts answer. */
+  forumId?: number;
+  /** From the posts answer. */
+  courseId?: number;
+}
+
+/** The discussion's forum (its page with a cmid, else the course's forums) and course. */
+async function discussionForum(
+  ctx: ServiceContext,
+  api: MoodleApi,
+  ids: DiscussionForumIds,
+): Promise<{ ref: ForumRef | null; course: { id: number; name: string } }> {
+  const { forumType, forumCmid, forumId } = ids;
+  const courseId = ids.courseId ?? (forumCmid != null ? (await getCourseModule(api, forumCmid)).courseId : undefined);
+  if (courseId == null) return { ref: null, course: { id: 0, name: '' } };
+  const hint = forumCmid != null ? { cmid: forumCmid } : undefined;
+  // the course id is passed, so a course enrolled after the stored list was taken still gets its name
+  const [forums, names] = await Promise.all([
+    fetchForums(api, forumType, [courseId], hint),
+    courseNameMap(ctx, [courseId]),
+  ]);
+  const ref = forums.find((f) => (forumId != null ? f.forumId === forumId : f.cmid === forumCmid)) ?? null;
+  return { ref, course: { id: courseId, name: names.get(courseId) ?? `Course ${courseId}` } };
+}
+
 /**
  * All posts of one discussion, oldest first (or one post and its parent when `postId` is set).
  * mod_hsuforum returns neither forum nor course for a discussion; pass `forumCmid` (from list_discussions)
@@ -349,25 +378,11 @@ export async function getDiscussion(
   const api = await ctx.moodle();
   const { forumType, discussionId, forumCmid, postId } = opts;
   const { mapped, forumId, courseId: postCourseId } = await loadDiscussionPosts(api, forumType, discussionId);
+  await dropForumLists(ctx, forumCmid); // posts were marked read: stored lists would show the old unread counts
   if (mapped.posts.length === 0) throw new NotFound(`Discussion ${discussionId} has no readable posts.`);
 
-  const courseId = postCourseId ?? (forumCmid != null ? (await getCourseModule(api, forumCmid)).courseId : undefined);
-  let ref: ForumRef | null = null;
-  let courseName = '';
-  if (courseId != null) {
-    const hint = forumCmid != null ? { cmid: forumCmid } : undefined;
-    const [forums, names] = await Promise.all([fetchForums(api, forumType, [courseId], hint), courseNameMap(ctx)]);
-    ref = forums.find((f) => (forumId != null ? f.forumId === forumId : f.cmid === forumCmid)) ?? null;
-    courseName = names.get(courseId) ?? `Course ${courseId}`;
-  }
-  const summary = summaryFromPosts({
-    discussionId,
-    forumType,
-    mapped,
-    ref,
-    course: { id: courseId ?? 0, name: courseName },
-    forumId: forumId ?? 0,
-  });
+  const { ref, course } = await discussionForum(ctx, api, { forumType, forumCmid, forumId, courseId: postCourseId });
+  const summary = summaryFromPosts({ discussionId, forumType, mapped, ref, course, forumId: forumId ?? 0 });
   const posts = postsForId(mapped.posts, discussionId, postId);
   const canReply = postId != null ? (posts.at(-1)?.canReply ?? false) : mapped.canReply;
   const forumIntro = ref ? htmlToMarkdown(pickLang(ref.intro, ctx.user.lang), { maxChars: INTRO_MAX_CHARS }) : '';

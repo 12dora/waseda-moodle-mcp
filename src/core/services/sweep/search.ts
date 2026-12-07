@@ -1,7 +1,7 @@
 /** Case-insensitive NFKC AND-search over module / file / section names of the snapshots. */
 
 import { fromTs } from '../../time';
-import type { Course, IsoJst, SearchHit } from '../../types';
+import type { Course, IsoJst, ModuleSummary, SearchHit } from '../../types';
 import type { CourseSnapshot, SnapModule } from './snapshot';
 
 export interface ScoredHit {
@@ -18,7 +18,7 @@ export function parseQuery(query: string): string[] {
 
 /** 0 = no match; 2 = all terms in module/file names; 1 = some terms only matched the section name. */
 function scoreModule(m: SnapModule, sectionText: string, terms: readonly string[]): number {
-  const text = norm([m.n, ...(m.f ?? []).map((f) => f[0])].join(' '));
+  const text = norm([m.N ?? m.n, ...(m.f ?? []).map((f) => f[0])].join(' '));
   const inModule = terms.filter((t) => text.includes(t)).length;
   const inEither = terms.filter((t) => text.includes(t) || sectionText.includes(t)).length;
   if (inEither !== terms.length) return 0;
@@ -34,22 +34,28 @@ function isoDates(d: Record<string, number> | undefined): Record<string, IsoJst>
   return out;
 }
 
-function toHit(course: Course, sectionName: string, m: SnapModule): SearchHit {
+/** A stored module as the course outline (courses.ts mapModule, same values) and search hits show it. */
+export function moduleSummaryOf(m: SnapModule): ModuleSummary {
   return {
-    courseId: course.id,
-    courseName: course.name,
-    sectionName,
-    module: {
-      cmid: m.c,
-      name: m.n,
-      modname: m.t,
-      url: m.u,
-      visible: m.v !== 0,
-      dates: isoDates(m.d),
-      completed: m.k === undefined ? null : m.k === 1,
-      files: (m.f ?? []).map(([name, url, size, mime]) => ({ name, url, size, mime, modified: null })),
-    },
+    cmid: m.c,
+    name: m.N ?? m.n,
+    modname: m.t,
+    url: m.u,
+    visible: m.v !== 0,
+    dates: isoDates(m.l ?? m.d),
+    completed: m.k === undefined ? null : m.k === 1 && m.e !== 1,
+    files: (m.f ?? []).map(([name, url, size, mime, modified]) => ({
+      name,
+      url,
+      size,
+      mime,
+      modified: fromTs(modified),
+    })),
   };
+}
+
+function toHit(course: Course, sectionName: string, m: SnapModule): SearchHit {
+  return { courseId: course.id, courseName: course.name, sectionName, module: moduleSummaryOf(m) };
 }
 
 /** One pass over a snapshot. */

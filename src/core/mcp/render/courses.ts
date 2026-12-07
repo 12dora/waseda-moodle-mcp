@@ -91,6 +91,7 @@ function sectionEntries(section: CourseOutline['sections'][number]): Entry[] {
 
 export function renderOutline(o: CourseOutline): string {
   const head = [`# ${oneLine(o.course.name, 100)} (course_id ${o.course.id})`, o.course.url];
+  if (o.asOf) head.push(`Contents as of ${fmt(o.asOf)} JST (stored copy, checked for changes every 30 min).`);
   const entries = o.sections.flatMap(sectionEntries);
   if (entries.length === 0) head.push('No visible content.');
   return assemble({

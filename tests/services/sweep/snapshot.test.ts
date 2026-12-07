@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { applyCompletion } from '../../../src/core/services/sweep/completion';
 import {
   buildSnapshot,
   MENTIONS_PER_TEXT,
@@ -46,6 +47,29 @@ describe('buildSnapshot', () => {
       ['label', 'm13'],
     ]);
     expect(snap.x[0]?.u).toBe(`${BASE}/course/section.php?id=9001`);
+  });
+
+  it('keeps section summaries and file times for the course outline (o: 1)', () => {
+    const file = {
+      type: 'file',
+      filename: 'n.pdf',
+      fileurl: `${BASE}/webservice/pluginfile.php/2/n.pdf`,
+      filesize: 5,
+      mimetype: 'application/pdf',
+      timemodified: NOW_SEC - 60,
+    };
+    const sections = [
+      { id: 9002, section: 2, name: 'Week 2', summary: '<p>Read chapter two.</p>', modules: [] },
+      { id: 9003, section: 3, name: 'Week 3', summary: `<p>${'word '.repeat(400)}</p>`, modules: [] },
+      { id: 9004, section: 4, name: 'Week 4', modules: [{ id: 41, modname: 'resource', name: 'N', contents: [file] }] },
+    ];
+    const snap = buildSnapshot(sections, env);
+    expect(snap.o).toBe(1);
+    expect(snap.s.map((x) => x.y?.slice(0, 19))).toEqual(['Read chapter two.', 'word word word word', undefined]);
+    expect(snap.s[1]?.y?.length).toBeLessThanOrEqual(1500);
+    expect(snap.s[1]?.y?.endsWith('…')).toBe(true);
+    expect(snap.s[2]?.m[0]?.f).toEqual([['n.pdf', file.fileurl, 5, 'application/pdf', NOW_SEC - 60]]);
+    expect(snap.x).toEqual([]); // summaries without a digit are still not scanned for deadlines
   });
 
   it('skips user-invisible modules and round-trips through JSON', () => {
@@ -178,5 +202,18 @@ describe('stampChanges on long texts', () => {
     expect(stampChanges(textOf(many), withLater(many), { now: NOW_MS, updates: none }).x[0]?.s).toBeUndefined();
     // a short list cut nothing off: 12/1 really is gone
     expect(stampChanges(textOf(''), withLater(''), { now: NOW_MS, updates: none }).x[0]?.s).toBe(NOW_MS);
+  });
+});
+
+describe('applyCompletion', () => {
+  it('keeps the outline fail mark in step with the completion flag', () => {
+    const snap = buildSnapshot([rawSection(1, [{ id: 11, modname: 'quiz', name: 'Q', state: 0 }])], env);
+    const mod = () => snap.s[0]?.m[0];
+    applyCompletion(snap, { statuses: [{ cmid: 11, state: 3, tracking: 2 }] });
+    expect([mod()?.k, mod()?.e]).toEqual([1, 1]); // failed: done for the due list, not done in the outline
+    applyCompletion(snap, { statuses: [{ cmid: 11, state: 2, tracking: 2 }] });
+    expect([mod()?.k, mod()?.e]).toEqual([1, undefined]);
+    applyCompletion(snap, { statuses: [{ cmid: 11, tracking: 0 }] });
+    expect([mod()?.k, mod()?.e]).toEqual([undefined, undefined]);
   });
 });

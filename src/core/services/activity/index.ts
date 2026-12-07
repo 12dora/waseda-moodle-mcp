@@ -9,10 +9,11 @@ import { MoodleError, NotFound } from '../../errors';
 import { htmlToMarkdown } from '../../html';
 import type { ActivityDetail, DiscussionSummary, ForumDetail } from '../../types';
 import { type ForumType, fetchDiscussions, fetchForums } from '../forums';
-import { type ActivityInfo, type CourseModuleInfo, courseNameMap, getCourseModule, pickLang } from '../shared';
+import { type ActivityInfo, type CourseModuleInfo, courseNameIn, courseNameMap, pickLang } from '../shared';
 import { loadAssign } from './assign';
 import { loadAttendance } from './attendance';
 import { loadContent } from './content';
+import { locateModule } from './locate';
 import { loadQuestionnaire } from './questionnaire';
 import { loadQuiz } from './quiz';
 
@@ -50,9 +51,9 @@ async function loadForum(
 
 export async function getActivity(ctx: ServiceContext, cmid: number): Promise<ActivityDetail> {
   const api = await ctx.moodle();
-  const [cm, names] = await Promise.all([getCourseModule(api, cmid), courseNameMap(ctx)]);
+  const [cm, names] = await Promise.all([locateModule(ctx, api, cmid), courseNameMap(ctx)]);
   const info: ActivityInfo = {
-    courseName: names.get(cm.courseId) ?? `Course ${cm.courseId}`,
+    courseName: await courseNameIn(ctx, names, cm.courseId),
     url: `${api.baseUrl}/mod/${cm.modname}/view.php?id=${cmid}`,
     lang: ctx.user.lang,
   };

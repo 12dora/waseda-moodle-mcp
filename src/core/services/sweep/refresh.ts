@@ -36,6 +36,8 @@ export interface RefreshOptions {
   unknownIsLarge?: boolean;
   /** Kept current while refreshing, so a caller still knows the large fetches done when the refresh throws. */
   tally?: { large: number };
+  /** Collects the Moodle failures the refresh absorbed (one-course callers report them like a live read would). */
+  failures?: unknown[];
 }
 
 export interface RefreshResult {
@@ -94,6 +96,7 @@ class Refresher {
   private readonly fetchCost: number;
   private readonly unknownIsLarge: boolean;
   readonly tally: { large: number };
+  private readonly failures: unknown[] | undefined;
 
   constructor(
     private readonly ctx: ServiceContext,
@@ -107,6 +110,14 @@ class Refresher {
     this.fetchCost = api.channel === 'web' ? 2 : 1;
     this.unknownIsLarge = opts.unknownIsLarge ?? false;
     this.tally = opts.tally ?? { large: 0 };
+    this.failures = opts.failures;
+  }
+
+  /** A soft failure: kept for the caller when it asked; true when the refresh absorbs it. */
+  private absorbed(e: unknown): boolean {
+    if (!isSoft(e)) return false;
+    this.failures?.push(e);
+    return true;
   }
 
   private async persist(entry: Entry, snap: CourseSnapshot, fetchedAt: number): Promise<void> {
@@ -167,7 +178,7 @@ class Refresher {
       this.refreshed++;
       return true;
     } catch (e) {
-      if (isSoft(e)) return false;
+      if (this.absorbed(e)) return false;
       throw e;
     }
   }
@@ -206,7 +217,7 @@ class Refresher {
     } catch (e) {
       // updates_since unavailable for this course: fall back to a plain refetch.
       if (e instanceof MoodleError) return { entry, updates: new Map() };
-      if (isSoft(e)) return null;
+      if (this.absorbed(e)) return null;
       throw e;
     }
   }
@@ -219,8 +230,8 @@ function forgetSnapshotRows(ctx: ServiceContext): void {
   snapshotReads.delete(ctx);
 }
 
-/** One D1 read per request: the overview's stored snapshots and the cached due sweep share it. */
-function snapshotRowsOf(ctx: ServiceContext): Promise<CourseSnapshotRow[]> {
+/** One D1 read per request: the overview's stored snapshots, the cached due sweep and stored.ts share it. */
+export function snapshotRowsOf(ctx: ServiceContext): Promise<CourseSnapshotRow[]> {
   const found = snapshotReads.get(ctx);
   if (found) return found;
   const pending = ctx.store.getCourseSnapshots(ctx.user.id);
@@ -249,6 +260,12 @@ async function loadEntries(
 }
 
 const isFresh = (e: Entry, now: number) => e.snap !== null && !e.aged && now - e.checkedAt <= FRESH_MS;
+
+type RowTimes = Pick<CourseSnapshotRow, 'fetchedAt' | 'checkedAt'>;
+
+/** A stored row an interactive refresh would leave alone now: fully fetched ≤ 36 h and checked ≤ 30 min ago. */
+export const rowIsFresh = (row: RowTimes, now: number): boolean =>
+  now - row.fetchedAt <= INTERACTIVE_MAX_AGE_MS && now - row.checkedAt <= FRESH_MS;
 
 /** Snapshots as stored (possibly stale or missing); never calls Moodle and does not remember the scope. */
 export async function loadStoredSnapshots(

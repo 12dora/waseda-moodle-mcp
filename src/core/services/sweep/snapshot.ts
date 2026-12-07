@@ -3,9 +3,11 @@
 import { hash53 } from '../../hash';
 import { decodeEntities, htmlToMarkdown } from '../../html';
 import type { RawContentFile, RawDate, RawModule, RawSection } from '../../moodle/raw-course';
+import { outlineDateStamps } from '../outline-dates';
 import { findDeadlines } from './extract-text';
 
-type SnapFile = [name: string, url: string, size: number, mime: string | null];
+/** `modified`: unix seconds; absent when Moodle gave none (and in snapshots stored before it was kept). */
+type SnapFile = [name: string, url: string, size: number, mime: string | null, modified?: number];
 
 export interface SnapModule {
   c: number; // cmid
@@ -19,12 +21,17 @@ export interface SnapModule {
   s?: number; // first seen (ms); absent for modules already present at the first fetch
   a?: number; // last noticed update (ms)
   w?: string[]; // what changed at `a`
+  // course outline (get_course) only, each kept only where it differs from the fields above:
+  N?: string; // the full name when `n` is cut
+  l?: Record<string, number>; // the outline's date keys (outline-dates.ts) when they differ from `d`
+  e?: 1; // completion state beyond pass (fail): `k` says done, the outline says not done
 }
 
-interface SnapSection {
+export interface SnapSection {
   i: number; // section id
   k: number; // section number
   n: string;
+  y?: string; // summary as markdown (<= SUMMARY_MAX chars); absent = none
   m: SnapModule[];
 }
 
@@ -50,6 +57,11 @@ export interface CourseSnapshot {
   s: SnapSection[];
   x: SnapText[];
   z?: number; // approximate size (bytes) of the raw core_course_get_contents JSON
+  /**
+   * Course outline (get_course): 1 = it can be served from this snapshot (summaries, file times, N/l/e kept);
+   * 0 = built that way but the course has something it cannot hold (read the outline live); absent = stored before.
+   */
+  o?: 0 | 1;
 }
 
 /** `core_course_get_updates_since` areas that change what a snapshot holds → full refetch. */
@@ -60,6 +72,8 @@ const SCAN_MAX = 6000; // scanned per text for deadlines
 const MAX_TEXTS = 120;
 export const MENTIONS_PER_TEXT = 8; // upcoming deadlines kept per text (paid once per fetch)
 const NAME_MAX = 160;
+/** Section summary kept per section: what the course outline shows (courses.ts SECTION_SUMMARY_MAX). */
+const SUMMARY_MAX = 1500;
 const DAY_MS = 86_400_000;
 const MODULE_OVERHEAD = 350; // rough bytes of the raw JSON per module / per content file, besides its strings
 const FILE_OVERHEAD = 300;
@@ -114,18 +128,29 @@ function mapCompletion(m: RawModule): 0 | 1 | undefined {
 function mapFiles(contents: RawContentFile[] | null | undefined): SnapFile[] | undefined {
   const out: SnapFile[] = [];
   for (const c of contents ?? []) {
-    if (c.type === 'file' && c.fileurl && c.filename)
-      out.push([c.filename, c.fileurl, c.filesize ?? 0, c.mimetype || null]);
+    if (c.type !== 'file' || !c.fileurl || !c.filename) continue;
+    const file: SnapFile = [c.filename, c.fileurl, c.filesize ?? 0, c.mimetype || null];
+    if (c.timemodified) file.push(c.timemodified);
+    out.push(file);
   }
   return out.length > 0 ? out : undefined;
 }
 
+/** What the live outline (courses.ts) would show differently from the compact fields; see N / l / e. */
+function addOutlineFields(raw: RawModule, m: SnapModule, fullName: string): void {
+  if (fullName !== m.n) m.N = fullName;
+  const l = outlineDateStamps(raw.dates);
+  if (JSON.stringify(l) !== JSON.stringify(m.d ?? {})) m.l = l;
+  if (m.k === 1 && (raw.completiondata?.state ?? 0) > 2) m.e = 1;
+}
+
 function mapModule(raw: RawModule): SnapModule | null {
   if (raw.uservisible === false || !raw.id) return null;
+  const fullName = decodeEntities(raw.name ?? '');
   const m: SnapModule = {
     c: raw.id,
     t: raw.modname ?? '',
-    n: decodeEntities(raw.name ?? '').slice(0, NAME_MAX),
+    n: fullName.slice(0, NAME_MAX),
     u: raw.url || null,
   };
   const d = mapDates(raw.dates);
@@ -135,6 +160,7 @@ function mapModule(raw: RawModule): SnapModule | null {
   if (raw.visible === 0 || raw.visible === false) m.v = 0;
   const f = mapFiles(raw.contents);
   if (f) m.f = f;
+  addOutlineFields(raw, m, fullName);
   return m;
 }
 
@@ -144,17 +170,25 @@ function sectionName(raw: string | undefined, number: number): string {
 
 const HAS_DIGIT = /[\d０-９]/;
 
+interface TextSrc {
+  k: TextKind;
+  r: string;
+  n: string;
+  u: string;
+}
+
 /**
  * Keeps a text only when it mentions a deadline that is not already past (a day's grace); the mentions are stored
  * so requests need no re-parsing.
  */
-function textSource(
-  src: { k: TextKind; r: string; n: string; u: string },
-  html: string | undefined,
-  now: number,
-): SnapText | null {
+function textSource(src: TextSrc, html: string | undefined, now: number): SnapText | null {
   if (!html || !HAS_DIGIT.test(html)) return null;
-  const x = htmlToMarkdown(html, { maxChars: SCAN_MAX });
+  return markdownSource(src, htmlToMarkdown(html, { maxChars: SCAN_MAX }), now);
+}
+
+/** textSource for text already converted (at most SCAN_MAX chars) whose HTML has a digit. */
+function markdownSource(src: TextSrc, x: string, now: number): SnapText | null {
+  if (!x) return null;
   const found = findDeadlines(x, now, { max: MENTIONS_PER_TEXT, from: now - DAY_MS });
   if (found.length === 0) return null;
   return { ...src, x: x.slice(0, TEXT_MAX), h: hash53(x), d: found.map((f) => [f.ms, f.evidence, f.lead]) };
@@ -170,26 +204,58 @@ function moduleText(raw: RawModule, mod: SnapModule, env: { section: string; now
 const rawModuleSize = (r: RawModule) =>
   MODULE_OVERHEAD + (r.description?.length ?? 0) + (r.name?.length ?? 0) + (r.contents?.length ?? 0) * FILE_OVERHEAD;
 
-function mapSection(raw: RawSection, env: SnapshotEnv, out: { texts: SnapText[]; size: number }): SnapSection | null {
+/** The outline's summary: like htmlToMarkdown(html, SUMMARY_MAX); converted again only when the scan text is longer. */
+const outlineSummary = (scanned: string, html: string): string =>
+  scanned.length <= SUMMARY_MAX ? scanned : htmlToMarkdown(html, { maxChars: SUMMARY_MAX });
+
+interface BuildOut {
+  texts: SnapText[];
+  size: number;
+  /** A module the outline lists but the snapshot cannot hold (no id). */
+  unservable: boolean;
+}
+
+interface SectionEnv {
+  name: string;
+  url: string;
+  now: number;
+}
+
+function mapModules(raw: RawModule[], section: SectionEnv, out: BuildOut): SnapModule[] {
+  const modules: SnapModule[] = [];
+  for (const r of raw) {
+    out.size += rawModuleSize(r);
+    const mod = mapModule(r);
+    if (!mod) {
+      if (r.uservisible !== false) out.unservable = true;
+      continue;
+    }
+    modules.push(mod);
+    const t = moduleText(r, mod, { section: section.name, now: section.now });
+    if (t) out.texts.push({ ...t, u: t.u || section.url });
+  }
+  return modules;
+}
+
+function mapSection(raw: RawSection, env: SnapshotEnv, out: BuildOut): SnapSection | null {
   if (raw.uservisible === false) return null;
   const number = Number(raw.section ?? 0);
   const id = Number(raw.id ?? 0);
   const name = sectionName(raw.name, number);
   const sectionUrl = `${env.baseUrl}/course/section.php?id=${id}`;
-  const modules: SnapModule[] = [];
+  // One conversion serves both the outline's summary and the deadline scan; HTML without a digit is not scanned, so
+  // it is converted only as far as the outline shows it.
+  const scanned = Boolean(raw.summary && HAS_DIGIT.test(raw.summary));
+  const summary = raw.summary ? htmlToMarkdown(raw.summary, { maxChars: scanned ? SCAN_MAX : SUMMARY_MAX }) : '';
+  const scan = scanned ? summary : '';
   // The section id is stable; the number shifts when a section is inserted.
-  const pending = textSource({ k: 'section', r: `s${id || number}`, n: name, u: sectionUrl }, raw.summary, env.now);
+  const pending = markdownSource({ k: 'section', r: `s${id || number}`, n: name, u: sectionUrl }, scan, env.now);
   if (pending) out.texts.push(pending);
   out.size += (raw.summary?.length ?? 0) + (raw.name?.length ?? 0);
-  for (const r of raw.modules ?? []) {
-    out.size += rawModuleSize(r);
-    const mod = mapModule(r);
-    if (!mod) continue;
-    modules.push(mod);
-    const t = moduleText(r, mod, { section: name, now: env.now });
-    if (t) out.texts.push({ ...t, u: t.u || sectionUrl });
-  }
-  return { i: id, k: number, n: name, m: modules };
+  const modules = mapModules(raw.modules ?? [], { name, url: sectionUrl, now: env.now }, out);
+  const section: SnapSection = { i: id, k: number, n: name, m: modules };
+  if (summary) section.y = outlineSummary(summary, raw.summary ?? '');
+  return section;
 }
 
 /** At most MAX_TEXTS texts: the later sections win (teachers append content as the term goes on); order is kept. */
@@ -197,13 +263,13 @@ const capTexts = (texts: SnapText[]): SnapText[] => texts.slice(-MAX_TEXTS);
 
 /** Raw `core_course_get_contents` → snapshot (no first-seen stamps yet; see snapshot-diff.ts). */
 export function buildSnapshot(raw: unknown, env: SnapshotEnv): CourseSnapshot {
-  const out = { texts: [] as SnapText[], size: 0 };
+  const out: BuildOut = { texts: [], size: 0, unservable: false };
   const sections: SnapSection[] = [];
   for (const s of Array.isArray(raw) ? (raw as RawSection[]) : []) {
     const mapped = mapSection(s, env, out);
     if (mapped) sections.push(mapped);
   }
-  return { v: 1, s: sections, x: capTexts(out.texts), z: out.size };
+  return { v: 1, s: sections, x: capTexts(out.texts), z: out.size, o: out.unservable ? 0 : 1 };
 }
 
 export function parseSnapshot(json: string): CourseSnapshot | null {
