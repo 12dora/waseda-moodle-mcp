@@ -207,7 +207,7 @@ describe('toToolError reconnect hints', () => {
     expect(JSON.stringify(r.content)).toContain('call list_discussions again');
   });
 
-  it('a busy Moodle session fails the tool at once with the wait-a-minute step', async () => {
+  it('a busy Moodle session fails the tool with the wait left and counts as moodle_busy', async () => {
     const rec = recorder();
     const { ctx, api } = makeFakeContext({ publicUrl: ORIGIN });
     // the worker's ctx.moodle() refuses while the session is marked busy (worker/context createMoodleClient)
@@ -216,10 +216,10 @@ describe('toToolError reconnect hints', () => {
     const r = await client.callTool({ name: 'site', arguments: {} });
     expect(r.isError).toBe(true);
     expect(JSON.stringify(r.content)).toContain(
-      'Moodle is still working through earlier requests for this account. Try again in about a minute.',
+      'Moodle is still busy with earlier requests for this account. Wait about 60 seconds before retrying',
     );
     expect(api.calls).toEqual([]);
-    expect(rec.calls).toEqual([['site', 'moodle_unavailable']]);
+    expect(rec.calls).toEqual([['site', 'moodle_busy']]);
   });
 
   it('keeps a message that already names its page', () => {

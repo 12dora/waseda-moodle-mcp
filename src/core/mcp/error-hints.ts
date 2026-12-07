@@ -168,6 +168,15 @@ function unavailableStep(e: MoodleUnavailable): string {
   return 'If it keeps happening, Waseda Moodle may be busy or under maintenance: try again in a few minutes.';
 }
 
+/**
+ * The wait left on the busy mark, rounded up to 5 s, and the cause the agent can avoid: several Moodle tools at once
+ * queue up on the one session.
+ */
+function busyStep(e: MoodleBusy): string {
+  const sec = Math.max(5, Math.ceil(e.retryAfterSec / 5) * 5);
+  return `Wait about ${sec} seconds before retrying, and call Moodle tools one at a time.`;
+}
+
 function budgetStep(t: HintTarget): string {
   if (t.tool && MAIL_TOOLS.test(t.tool)) return 'Narrow the search and try again.';
   return 'Narrow it (pass course_id, fewer days or a single forum) and try again.';
@@ -177,7 +186,7 @@ function budgetStep(t: HintTarget): string {
 function classStep(e: WmmError, t: HintTarget): string | null {
   if (e instanceof NeedsReconnect) return reconnectStep(e, t);
   if (e instanceof MoodleUnavailable) return unavailableStep(e);
-  if (e instanceof MoodleBusy) return 'Try again in about a minute.';
+  if (e instanceof MoodleBusy) return busyStep(e);
   if (e instanceof BudgetExceeded) return budgetStep(t);
   if (e instanceof RateLimited) {
     return `Wait ${e.retryAfterSec ? waitText(e.retryAfterSec) : 'a minute'} and try again.`;

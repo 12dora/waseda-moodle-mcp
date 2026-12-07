@@ -207,6 +207,7 @@ async function storeSession(
     sessionOkAt: now,
     sessionTriedAt: null,
     busyUntil: changed ? null : undefined, // a new session has no backlog at Moodle
+    busyProbeAt: changed ? null : undefined,
     ...confirmed(now),
     ...(changed || !opts.silent ? origin : {}),
   });

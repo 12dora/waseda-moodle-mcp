@@ -43,6 +43,10 @@ interface Lookup {
 async function busyAnswer<T extends object>(l: Lookup, busy: MoodleBusy): Promise<Response> {
   const cached = await l.store.getConsoleCache<T>(l.userId, l.key);
   if (!cached) throw busy;
+  return busyCopy(l, cached);
+}
+
+function busyCopy<T extends object>(l: Lookup, cached: { body: T; createdAt: number }): Response {
   return l.c.json({ ...cached.body, cachedAt: isoJst(cached.createdAt), stale: true, busy: true });
 }
 
@@ -50,8 +54,9 @@ async function busyAnswer<T extends object>(l: Lookup, busy: MoodleBusy): Promis
  * The stored copy of `key` answers at once as `{ ...body, cachedAt, stale: true }`. Without one, or with `refresh=1`,
  * `compute` runs; its answer is stored after the response (a failed compute, or one `keep` rejects, stores nothing and
  * keeps the old copy) and returned with `stale: false`. While the user's web session is busy (one of its requests ran
- * out of time) `compute` does not run, so nothing queues up behind it at Moodle: see busyAnswer. Bodies are JSON
- * objects (every cached route answers one).
+ * out of time) a refresh answers its copy without computing, so nothing queues up behind it at Moodle; without a copy
+ * `compute` runs, its Moodle client waiting a little for the session to come free (consoleContext), and a session still
+ * busy then is answered as in busyAnswer. Bodies are JSON objects (every cached route answers one).
  */
 export async function cachedRoute<T extends object>(
   c: Context<AppEnv>,
@@ -61,16 +66,19 @@ export async function cachedRoute<T extends object>(
 ): Promise<Response> {
   const lookup: Lookup = { c, store: storeOf(c.env), userId: c.get('user').id, key };
   const { store, userId } = lookup;
-  const cached = c.req.query('refresh') === '1' ? null : await store.getConsoleCache<T>(userId, key);
-  if (cached) return c.json({ ...cached.body, cachedAt: isoJst(cached.createdAt), stale: true });
-
-  const busyUntil = await sessionBusyUntil(store, userId);
-  if (busyUntil !== null) return busyAnswer<T>(lookup, new MoodleBusy(busyUntil));
+  const refresh = c.req.query('refresh') === '1';
+  if (!refresh) {
+    const cached = await store.getConsoleCache<T>(userId, key);
+    if (cached) return c.json({ ...cached.body, cachedAt: isoJst(cached.createdAt), stale: true });
+  } else if ((await sessionBusyUntil(store, userId)) !== null) {
+    const cached = await store.getConsoleCache<T>(userId, key);
+    if (cached) return busyCopy(lookup, cached);
+  }
   let body: T;
   try {
     body = await compute();
   } catch (e) {
-    // a request of this compute ran out of time and the session turned busy
+    // the session stayed busy through the wait, or a request of this compute ran out of time
     if (e instanceof MoodleBusy) return busyAnswer<T>(lookup, e);
     throw e;
   }

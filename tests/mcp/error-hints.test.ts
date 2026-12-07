@@ -40,10 +40,13 @@ describe('explainError', () => {
     expect(mail).toBe('Expired. Ask the user to reconnect mail in the console (Settings → Mail), then try again.');
   });
 
-  it('busy web session: Moodle is still working through earlier requests, try again in about a minute', () => {
+  it('busy web session: the wait left (rounded up to 5 s) and one tool at a time', () => {
     expect(say(new MoodleBusy(Date.now() + 120_000), 'get_due_items')).toBe(
-      'Moodle is still working through earlier requests for this account. Try again in about a minute.',
+      'Moodle is still busy with earlier requests for this account. ' +
+        'Wait about 120 seconds before retrying, and call Moodle tools one at a time.',
     );
+    expect(say(new MoodleBusy(Date.now() + 41_500))).toContain('Wait about 45 seconds before retrying');
+    expect(say(new MoodleBusy(Date.now() + 500))).toContain('Wait about 5 seconds before retrying');
   });
 
   it('no permission: hidden by the teacher or not enrolled, with the page to check', () => {

@@ -15,10 +15,16 @@ describe('errorPayload', () => {
     expect(busy.status).toBe(503);
     expect(busy.body.error).toMatchObject({
       code: 'moodle_busy',
-      message: 'Moodle is still working through earlier requests for this account.',
+      message: 'Moodle is still busy with earlier requests for this account.',
     });
     expect(busy.body.error.retryAfter).toBeGreaterThan(85);
     expect(busy.body.error.retryAfter).toBeLessThanOrEqual(90);
+  });
+
+  it('keeps the wait of a busy session between 5 s and 2 minutes', () => {
+    expect(errorPayload(new MoodleBusy(Date.now() + 1_000)).body.error.retryAfter).toBe(5);
+    expect(errorPayload(new MoodleBusy(Date.now() - 1_000)).body.error.retryAfter).toBe(5);
+    expect(errorPayload(new MoodleBusy(Date.now() + 600_000)).body.error.retryAfter).toBe(120);
   });
 
   it('keeps plain errors as code and message only', () => {

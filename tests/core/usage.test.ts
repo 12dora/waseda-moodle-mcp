@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { MoodleBusy, MoodleUnavailable } from '../../src/core/errors';
 import {
   CLIENT_API_KEY,
   CLIENT_OTHER,
   clientLabel,
+  FAILURE_CLASSES,
+  failureClass,
   jstDay,
   jstMonth,
   jstWeekStart,
@@ -80,5 +83,13 @@ describe('clientLabel', () => {
     expect(clientLabel('Claude Code via Cursor')).toBe('Claude Code');
     expect(clientLabel('API key: Claude Code')).toBe(CLIENT_API_KEY);
     expect(clientLabel('my API key: Cursor')).toBe('Cursor'); // "API key:" only counts as a prefix
+  });
+});
+
+describe('failureClass', () => {
+  it('keeps a busy web session apart from an unreachable Moodle', () => {
+    expect(failureClass(new MoodleBusy(Date.now() + 60_000))).toBe('moodle_busy');
+    expect(failureClass(new MoodleUnavailable())).toBe('moodle_unavailable');
+    expect(FAILURE_CLASSES).toContain('moodle_busy');
   });
 });

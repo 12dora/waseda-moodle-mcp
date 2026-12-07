@@ -33,6 +33,7 @@ interface CredentialRaw {
   sesskey_enc: string | null; // 0014
   busy_until: number | null; // 0017
   session_used_at: number | null; // 0017
+  busy_probe_at: number | null; // 0018
 }
 
 function scopeIds(raw: string | null | undefined): number[] | undefined {
@@ -70,6 +71,7 @@ const toCredential = (r: CredentialRaw): CredentialRow => ({
   sesskeyEnc: r.sesskey_enc,
   busyUntil: r.busy_until,
   sessionUsedAt: r.session_used_at,
+  busyProbeAt: r.busy_probe_at,
 });
 
 const CREDENTIAL_COLUMNS: Record<keyof CredentialPatch, string> = {
@@ -90,6 +92,7 @@ const CREDENTIAL_COLUMNS: Record<keyof CredentialPatch, string> = {
   sesskeyEnc: 'sesskey_enc',
   busyUntil: 'busy_until',
   sessionUsedAt: 'session_used_at',
+  busyProbeAt: 'busy_probe_at',
 };
 
 /** Patch fields -> column values (undefined fields are left out by updateColumns / setClause). */

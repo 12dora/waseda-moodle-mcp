@@ -238,8 +238,21 @@ describe('while the Moodle web session is busy (a request ran out of time)', () 
     expect(await stored(r.key)).toEqual(r.body('古い'));
   });
 
-  it('without a copy answers moodle_busy (503, Retry-After) instead of calling Moodle', async () => {
+  it('without a copy computes (its client waits for the session) instead of answering busy at once', async () => {
     await busyFor(60_000);
+    vi.mocked(getCourseOverview).mockResolvedValue({ dueError: false, courses: [{ id: 3 }] } as never);
+    for (const path of ['/api/courses/overview', '/api/courses/overview?refresh=1']) {
+      const res = await call(path);
+      expect(res.status, path).toBe(200);
+      expect(await answer(res)).toMatchObject({ courses: [{ id: 3 }], stale: false });
+      await store.clearConsoleCache(userId); // a refresh with a copy would answer the copy
+    }
+    expect(getCourseOverview).toHaveBeenCalledTimes(2);
+  });
+
+  it('without a copy and still busy after the wait answers moodle_busy (503, Retry-After)', async () => {
+    await busyFor(60_000);
+    vi.mocked(getCourseOverview).mockRejectedValue(new MoodleBusy(Date.now() + 60_000));
     for (const path of ['/api/courses/overview', '/api/courses/overview?refresh=1']) {
       const res = await call(path);
       expect(res.status, path).toBe(503);
@@ -247,7 +260,7 @@ describe('while the Moodle web session is busy (a request ran out of time)', () 
       const body = (await res.json()) as { error: { code: string; retryAfter: number } };
       expect(body.error).toMatchObject({ code: 'moodle_busy', retryAfter: expect.any(Number) });
     }
-    expect(getCourseOverview).not.toHaveBeenCalled();
+    expect(await stored(OVERVIEW)).toBeUndefined();
   });
 
   it('a plain read still answers its copy as usual; an expired mark computes again', async () => {

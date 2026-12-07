@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { InvocationBudget } from '../../src/core/budget';
 import { sha256Hex } from '../../src/core/crypto';
-import { MailNeedsReconnect, MoodleBusy, NeedsReconnect, NotFound } from '../../src/core/errors';
+import { MailNeedsReconnect, MoodleBusy, MoodleUnavailable, NeedsReconnect, NotFound } from '../../src/core/errors';
 import type { ChannelClientOptions } from '../../src/core/moodle/web/channel';
 import {
   buildServiceContext,
   consoleProps,
   getRuntime,
   LAST_OK_INTERVAL_MS,
+  MCP_BUSY_WAIT_MS,
   makeMoodleFactory,
   SESSION_USE_STAMP_MS,
   sessionBusyUntil,
@@ -540,11 +542,235 @@ describe('ctx.moodle()', () => {
       await settle();
       expect(await busyUntil()).toBeGreaterThan(Date.now());
 
-      await markBusy(expired);
+      await store.updateCredentialStatus(userId, { busyUntil: expired, busyProbeAt: expired - 1_000 });
       await (await build()).moodle();
       sessionOf(2).onSuccess?.();
       await settle();
-      expect(await busyUntil()).toBeNull();
+      expect(await store.getCredential(userId)).toMatchObject({ busyUntil: null, busyProbeAt: null });
+    });
+
+    describe('waiting out a busy session (busyWaitMs)', () => {
+      const waiting = () =>
+        buildServiceContext(
+          env,
+          execCtx(),
+          { userId, scopes: ['moodle:read'], source: 'Claude' },
+          { busyWaitMs: MCP_BUSY_WAIT_MS },
+        );
+      const stored = async () => (await store.getCredential(userId)) ?? null;
+      const touched = (fetchMock: ReturnType<typeof vi.fn>) =>
+        fetchMock.mock.calls.filter(([url]) => String(url).includes('info=core_session_touch')).length;
+
+      /** Runs `p` to the end while advancing fake timers (real turns in between: crypto and SQLite settle on those). */
+      async function drive<T>(p: Promise<T>): Promise<T> {
+        let done = false;
+        const settled = p.then(
+          () => (done = true),
+          () => (done = true),
+        );
+        for (let i = 0; i < 400 && !done; i++) {
+          await new Promise((r) => setImmediate(r));
+          await vi.advanceTimersByTimeAsync(250);
+        }
+        await settled;
+        return p;
+      }
+
+      afterEach(() => {
+        vi.useRealTimers();
+        vi.unstubAllGlobals();
+      });
+
+      it('the one check, answered by Moodle, clears the mark and the client is built with the row then', async () => {
+        await sessionOnly();
+        await markBusy(Date.now() + 90_000);
+        const fetchMock = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) =>
+          Response.json((JSON.parse(String(init?.body)) as unknown[]).map(() => ({ error: false, data: true }))),
+        );
+        vi.stubGlobal('fetch', fetchMock);
+        await (await waiting()).moodle();
+        expect(touched(fetchMock)).toBe(1);
+        expect(created).toHaveLength(1);
+        expect(sessionOf().busyUntil).toBeNull();
+        expect(await stored()).toMatchObject({ busyUntil: null, busyProbeAt: null });
+      });
+
+      it('a check that runs out of time too extends the mark and fails with MoodleBusy', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+        await sessionOnly();
+        await markBusy(Date.now() + 90_000);
+        const fetchMock = vi.fn(
+          (_url: RequestInfo | URL, init?: RequestInit) =>
+            new Promise<Response>((_, reject) =>
+              init?.signal?.addEventListener('abort', () => reject(new Error('aborted'))),
+            ),
+        );
+        vi.stubGlobal('fetch', fetchMock);
+        const started = Date.now();
+        const e = await drive((await waiting()).moodle()).catch((x: unknown) => x);
+        expect(e).toBeInstanceOf(MoodleBusy);
+        expect((e as MoodleBusy).retryAfterSec).toBe(120);
+        expect(touched(fetchMock)).toBe(1);
+        expect(created).toHaveLength(0);
+        const until = (await stored())?.busyUntil ?? 0;
+        expect(until - started).toBeGreaterThanOrEqual(MCP_BUSY_WAIT_MS + 120_000);
+      });
+
+      it('one deadline over the whole check: an invalidsesskey retry does not run past the wait', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+        await sessionOnly();
+        await markBusy(Date.now() + 90_000);
+        const stale = [{ error: true, exception: { errorcode: 'invalidsesskey', message: 'Invalid sesskey' } }];
+        let requests = 0;
+        const fetchMock = vi.fn((url: RequestInfo | URL, init?: RequestInit) => {
+          // the touch answers after 12 s (the session came free, but the stored sesskey is stale) ...
+          if (++requests === 1 && String(url).includes('info=core_session_touch')) {
+            return new Promise<Response>((resolve) => setTimeout(() => resolve(Response.json(stale)), 12_000));
+          }
+          // ... and the sesskey read that follows hangs until it is given up
+          return new Promise<Response>((_, reject) =>
+            init?.signal?.addEventListener('abort', () => reject(new Error('aborted'))),
+          );
+        });
+        vi.stubGlobal('fetch', fetchMock);
+        const started = Date.now();
+        let failedAt = 0;
+        const client = (await waiting()).moodle();
+        client.catch(() => (failedAt = Date.now()));
+        const e = await drive(client).catch((x: unknown) => x);
+        expect(e).toBeInstanceOf(MoodleBusy);
+        expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(2);
+        expect(failedAt - started).toBeGreaterThanOrEqual(MCP_BUSY_WAIT_MS);
+        expect(failedAt - started).toBeLessThan(MCP_BUSY_WAIT_MS + 1_000); // not 12 s + another 20 s
+        const until = (await stored())?.busyUntil ?? 0;
+        expect(until - started).toBeGreaterThanOrEqual(MCP_BUSY_WAIT_MS + 120_000);
+        expect(created).toHaveLength(0);
+      });
+
+      it('proceeds once another request cleared the mark; no check while another waiter just sent one', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+        await sessionOnly();
+        await store.updateCredentialStatus(userId, { busyUntil: Date.now() + 90_000, busyProbeAt: Date.now() });
+        const fetchMock = vi.fn(async () => new Response('unexpected', { status: 500 }));
+        vi.stubGlobal('fetch', fetchMock);
+        const ctx = await waiting();
+        const client = ctx.moodle();
+        let resolved = false;
+        client.then(
+          () => (resolved = true),
+          () => undefined,
+        );
+        await vi.advanceTimersByTimeAsync(3_000);
+        await new Promise((r) => setImmediate(r));
+        expect(resolved).toBe(false); // still waiting
+        await markBusy(null); // a request of another invocation got an answer
+        await drive(client);
+        expect(created).toHaveLength(1);
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+
+      /** Moodle answering every ajax entry, plus `extra` response headers; pages carry a sesskey. */
+      const answering = (headers: Record<string, string> = {}) =>
+        vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+          if (!String(url).includes('/lib/ajax/service.php')) {
+            const page = '<html lang="en"><script>M.cfg = {"sesskey":"Sk00000002","userId":1001};</script></html>';
+            return new Response(page, { headers: { 'content-type': 'text/html', ...headers } });
+          }
+          const body = (JSON.parse(String(init?.body)) as unknown[]).map(() => ({ error: false, data: true }));
+          return Response.json(body, { headers });
+        });
+
+      it('a cookie Moodle rotates during the check is stored and used by the client', async () => {
+        await sessionOnly();
+        await markBusy(Date.now() + 90_000);
+        vi.stubGlobal('fetch', answering({ 'set-cookie': 'MoodleSession=ctx02; path=/; secure' }));
+        await (await waiting()).moodle();
+        expect(sessionOf().session.cookie).toBe('MoodleSession=ctx02');
+        expect(await plain((await stored())?.sessionEnc)).toBe('MoodleSession=ctx02');
+      });
+
+      it('without a stored sesskey the check is the page read that fetches one (one request)', async () => {
+        await sessionOnly();
+        await store.updateCredentialStatus(userId, { sesskeyEnc: null });
+        await markBusy(Date.now() + 90_000);
+        const fetchMock = answering();
+        vi.stubGlobal('fetch', fetchMock);
+        await (await waiting()).moodle();
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(String(fetchMock.mock.calls[0]?.[0])).toContain('/user/preferences.php');
+        expect(await plain((await stored())?.sesskeyEnc)).toBe('Sk00000002');
+        expect(sessionOf().session.sesskey).toBe('Sk00000002');
+        expect((await stored())?.busyUntil).toBeNull();
+      });
+
+      it('a session that ended during the check: NeedsReconnect, the session forgotten and counted', async () => {
+        await sessionOnly();
+        await markBusy(Date.now() + 90_000);
+        const ended = { errorcode: 'servicerequireslogin', error: 'Login required' };
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async () => Response.json(ended)),
+        );
+        await expect((await waiting()).moodle()).rejects.toBeInstanceOf(NeedsReconnect);
+        await settle();
+        expect((await stored())?.sessionEnc).toBeNull();
+        expect(await counters()).toEqual([{ metric: 'renew_ended', dim: '', value: 1 }]);
+        expect(created).toHaveLength(0);
+      });
+
+      it('an unreachable Moodle during the check is thrown as is; the mark is not extended', async () => {
+        await sessionOnly();
+        const until = Date.now() + 90_000;
+        await markBusy(until);
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async () => new Response('down', { status: 502 })),
+        );
+        await expect((await waiting()).moodle()).rejects.toBeInstanceOf(MoodleUnavailable);
+        expect((await stored())?.busyUntil).toBe(until);
+      });
+
+      it("the check is charged to the invocation's budget", async () => {
+        await sessionOnly();
+        await markBusy(Date.now() + 90_000);
+        vi.stubGlobal('fetch', answering());
+        const budget = new InvocationBudget(5, 50);
+        const ctx = await buildServiceContext(
+          env,
+          execCtx(),
+          { userId, scopes: ['moodle:read'], source: 'Claude' },
+          { budget, busyWaitMs: MCP_BUSY_WAIT_MS },
+        );
+        await ctx.moodle();
+        expect(budget.moodle).toBe(4);
+      });
+
+      it('makeMoodleFactory (file routes) waits out a busy web session', async () => {
+        await sessionOnly();
+        await markBusy(Date.now() + 90_000);
+        const fetchMock = answering();
+        vi.stubGlobal('fetch', fetchMock);
+        await makeMoodleFactory(env, execCtx())(userId);
+        expect(touched(fetchMock)).toBe(1);
+        expect(created).toHaveLength(1);
+      });
+
+      it('busyWaitMs 0 (the cron, the calendar feed) fails at once; a token user never waits', async () => {
+        await sessionOnly();
+        await markBusy(Date.now() + 90_000);
+        const fetchMock = vi.fn();
+        vi.stubGlobal('fetch', fetchMock);
+        await expect((await build()).moodle()).rejects.toBeInstanceOf(MoodleBusy);
+        expect(fetchMock).not.toHaveBeenCalled();
+
+        await serviceOn();
+        resetSiteFlagMemory(); // the flag read above is cached per isolate
+        await storeCredential();
+        await addSession('Sk00000001');
+        await (await waiting()).moodle();
+        expect(created).toHaveLength(1);
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
     });
 
     it("stamps the session's use for requests (at most once a minute), never for the cron", async () => {

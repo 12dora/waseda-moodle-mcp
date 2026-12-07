@@ -7,7 +7,7 @@ import { createMcpHandler } from '@modelcontextprotocol/server';
 import { NotFound, WmmError } from '../core/errors';
 import { buildMcpServer } from '../core/mcp/server';
 import { memoryRateLimit } from './auth';
-import { buildServiceContext } from './context';
+import { buildServiceContext, MCP_BUSY_WAIT_MS } from './context';
 import { type Env, isScope, type McpProps, publicUrlOf } from './env';
 
 function readProps(raw: unknown): McpProps | null {
@@ -72,7 +72,11 @@ export const mcpApiHandler = {
 
     let sctx: Awaited<ReturnType<typeof buildServiceContext>>;
     try {
-      sctx = await buildServiceContext(env, ctx, props, { recordUsage: true, mail: true });
+      sctx = await buildServiceContext(env, ctx, props, {
+        recordUsage: true,
+        mail: true,
+        busyWaitMs: MCP_BUSY_WAIT_MS,
+      });
     } catch (e) {
       // account deleted after the token was issued
       if (e instanceof NotFound)

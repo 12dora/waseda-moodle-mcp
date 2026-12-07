@@ -77,6 +77,7 @@ const tool = (name: string, calls: number, errors: number) => ({
   failures: {
     needs_reconnect: 0,
     moodle_unavailable: 0,
+    moodle_busy: 0,
     mail_unavailable: 0,
     invalid_input: 0,
     forbidden: 0,

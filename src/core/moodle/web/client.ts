@@ -33,7 +33,7 @@ export interface WebMoodleClientOptions {
  * session and keeps running a request we gave up on; whatever is sent meanwhile only queues behind it (measured
  * 2026-11-27: a backlog like that kept every request of the session timing out for over 10 minutes).
  */
-const SESSION_BUSY_MS = 120_000;
+export const SESSION_BUSY_MS = 120_000;
 
 type FileInit = { method?: 'GET' | 'HEAD'; range?: string };
 
@@ -88,17 +88,22 @@ export class WebMoodleClient implements MoodleApi {
 
   /** Before every request: while the session is busy it fails fast (MoodleBusy), without a request or a charge. */
   private checkBusy(): void {
-    if (this.busyUntil > Date.now()) throw new MoodleBusy(this.busyUntil);
+    const now = Date.now();
+    if (this.busyUntil > now) throw new MoodleBusy(this.busyUntil, now, { sent: false });
   }
 
-  /** A request ran out of time: the session is busy for a while, for this client and (onBusy) for later ones. */
-  private noteTimeout(): void {
+  /**
+   * A request ran out of time: the session is busy for a while, for this client and (onBusy) for later ones. Returns
+   * the mark, so the request that ran out of time fails with MoodleBusy (the same wait as the ones after it).
+   */
+  private noteTimeout(): number {
     this.busyUntil = Date.now() + SESSION_BUSY_MS;
     try {
       this.onBusy?.(this.busyUntil);
     } catch {
       /* best effort */
     }
+    return this.busyUntil;
   }
 
   get baseUrl(): string {

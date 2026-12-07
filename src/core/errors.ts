@@ -50,16 +50,27 @@ export class MoodleUnavailable extends WmmError {
   }
 }
 
+const BUSY_RETRY_MIN_SEC = 5;
+const BUSY_RETRY_MAX_SEC = 120;
+
 /**
  * The Moodle web session is still working through earlier requests: one of them ran out of our time limit, and Moodle
  * serialises the requests of one session and keeps running what we gave up on, so every request sent meanwhile would
- * only queue behind it. Requests fail fast until `until` (epoch ms); `retryAfterSec` is the wait left.
+ * only queue behind it. Requests wait or fail fast until `until` (epoch ms); `retryAfterSec` is the wait left, at least
+ * BUSY_RETRY_MIN_SEC (a retry sooner only finds the same mark) and at most BUSY_RETRY_MAX_SEC (the mark's length).
  */
 export class MoodleBusy extends WmmError {
   readonly retryAfterSec: number;
-  constructor(until: number, now = Date.now()) {
-    super('Moodle is still working through earlier requests for this account.', 'moodle_busy');
-    this.retryAfterSec = Math.max(1, Math.ceil((until - now) / 1000));
+  /**
+   * The failing request may have reached Moodle (it ran out of time there). false = it was refused before it was sent
+   * (the session was already marked busy), so it cannot have changed anything.
+   */
+  readonly sent: boolean;
+  constructor(until: number, now = Date.now(), opts: { sent?: boolean } = {}) {
+    super('Moodle is still busy with earlier requests for this account.', 'moodle_busy');
+    const left = Math.ceil((until - now) / 1000);
+    this.retryAfterSec = Math.min(BUSY_RETRY_MAX_SEC, Math.max(BUSY_RETRY_MIN_SEC, left));
+    this.sent = opts.sent ?? true;
   }
 }
 

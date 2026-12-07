@@ -151,7 +151,10 @@ describe('WebMoodleClient session-busy breaker', () => {
   it('a timed-out request marks the session busy for 2 minutes; later requests fail fast without a request', async () => {
     const { client, fetchMock, onBusy } = slow(hanging);
     const before = Date.now();
-    await expect(client.call('core_session_touch')).rejects.toBeInstanceOf(MoodleUnavailable);
+    // the request that ran out of time fails as busy too, with the same wait as the ones after it
+    const timedOut = await client.call('core_session_touch').catch((e: unknown) => e);
+    expect(timedOut).toBeInstanceOf(MoodleBusy);
+    expect(timedOut).toMatchObject({ code: 'moodle_busy', retryAfterSec: 120 });
     expect(onBusy).toHaveBeenCalledTimes(1);
     const until = onBusy.mock.calls[0]?.[0] as number;
     expect(until - before).toBeGreaterThanOrEqual(120_000);

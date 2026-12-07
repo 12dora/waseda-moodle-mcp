@@ -132,6 +132,7 @@ export interface CredentialRow {
   autologinAt?: number | null; // last attempt to open a session with the private token
   busyUntil?: number | null; // a session request ran out of time: it counts as busy until then (MoodleBusy)
   sessionUsedAt?: number | null; // a console / MCP request last used the session (stamped at most once a minute)
+  busyProbeAt?: number | null; // a request waiting out the busy mark last claimed the one check of the session
 }
 
 /** Credential fields a patch may change: all but the owner (a reconnect also sets the connection's origin). */
@@ -143,6 +144,7 @@ export interface CredentialExpect {
   sessionEnc?: string | null; // the encrypted cookie as read (null = no session)
   autologinAt?: number | null;
   busyUntil?: number | null;
+  busyProbeAt?: number | null;
 }
 
 /** A credential whose web session the keepalive should visit, with its owner. */

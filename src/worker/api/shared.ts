@@ -6,7 +6,7 @@ import { InvalidInput } from '../../core/errors';
 import type { SignInInput } from '../../core/services/account';
 import type { Scope } from '../../core/types';
 import { type AppEnv, deferOn, isBackgroundRequest, loadSession, readSessionCookie, requireSession } from '../auth';
-import { buildServiceContext, consoleProps, tryExecutionContext } from '../context';
+import { buildServiceContext, CONSOLE_BUSY_WAIT_MS, consoleProps, tryExecutionContext } from '../context';
 import { type Env, isScope } from '../env';
 import { createD1Store, type D1Store } from '../store-d1';
 
@@ -126,11 +126,17 @@ export function cleanLabel(s: string, max = 80): string {
 
 /**
  * Service context for console-originated calls (full authority of the signed-in user). `mail`: the route may use the
- * Waseda mailbox (approving a mail action); other routes skip its D1 read.
+ * Waseda mailbox (approving a mail action); other routes skip its D1 read. A busy web session is waited out for up to
+ * CONSOLE_BUSY_WAIT_MS.
  */
 export function consoleContext(c: Context<AppEnv>, user: UserRow, opts: { mail?: boolean } = {}) {
   const touchUser = !isBackgroundRequest(c.req.raw);
-  return buildServiceContext(c.env, tryExecutionContext(c), consoleProps(user), { user, touchUser, mail: opts.mail });
+  return buildServiceContext(c.env, tryExecutionContext(c), consoleProps(user), {
+    user,
+    touchUser,
+    mail: opts.mail,
+    busyWaitMs: CONSOLE_BUSY_WAIT_MS,
+  });
 }
 
 /** Best-effort audit entry written after the response. */

@@ -17,23 +17,29 @@ import { GmailClient } from '../core/mail/client';
 import { mailReconnect } from '../core/mail/connection';
 import { MoodleClient } from '../core/moodle/client';
 import { createChannelClient } from '../core/moodle/web/channel';
+import { SESSION_BUSY_MS } from '../core/moodle/web/client';
 import { isUsable } from '../core/services/account';
-import {
-  type RenewalDeps,
-  type RenewalOutcome,
-  refreshCredential,
-  rejectToken,
-  StoredSession,
-} from '../core/services/credential-renewal';
-import { clientLabel, renewalCounts } from '../core/usage';
+import { type RenewalDeps, refreshCredential, rejectToken } from '../core/services/credential-renewal';
+import { clientLabel } from '../core/usage';
+import { waitOutBusy } from './busy-wait';
 import { type Env, googleClientOf, type McpProps, publicUrlOf } from './env';
 import { mobileServiceOn, setMobileService } from './site-flag';
 import { createD1Store, type D1Store } from './store-d1';
+import { countRenewal, probeSession, storedSession } from './web-session';
 
 /** lastOkAt / sessionOkAt (Moodle) and lastUsedAt (mail) are written at most this often per credential. */
 export const LAST_OK_INTERVAL_MS = 10 * 60_000;
 /** sessionUsedAt (a console / MCP request used the web session) is written at most this often; the sweep reads it. */
 export const SESSION_USE_STAMP_MS = 60_000;
+
+// How long a request waits for a busy web session to come free (busy-wait) before it fails with MoodleBusy. Moodle
+// usually finishes the request we gave up on within seconds; the cron (0) skips busy users instead.
+/** An MCP tool call: a failure costs the agent a retry turn, and agents tend to retry too soon. */
+export const MCP_BUSY_WAIT_MS = 20_000;
+/** `/f/` downloads and `/u/` uploads: the client (browser, curl) would otherwise get a 503. */
+const FILE_BUSY_WAIT_MS = 20_000;
+/** Console requests: shorter, the page shows its stored copies meanwhile and retries a busy answer by itself. */
+export const CONSOLE_BUSY_WAIT_MS = 12_000;
 
 interface Runtime {
   store: D1Store;
@@ -83,12 +89,6 @@ export function makeDefer(execCtx: WaitUntil | undefined): Defer {
 
 export const renewalDeps = (rt: Runtime): RenewalDeps => ({ store: rt.store, key: rt.key });
 
-/** Credential-health counters of one refresh or ended session (operator statistics; never activity). Never throws. */
-async function countRenewal(store: D1Store, outcome: Pick<RenewalOutcome, 'status' | 'reason'>): Promise<void> {
-  const counts = renewalCounts(outcome);
-  if (counts.length > 0) await store.recordCounts(Date.now(), counts).catch(() => undefined);
-}
-
 interface ClientOptions {
   maxCalls?: number;
   budget?: InvocationBudget;
@@ -97,6 +97,8 @@ interface ClientOptions {
 interface MoodleClientSetup extends ClientOptions {
   /** The cron's own work: it does not stamp the session's use (sessionUsedAt). */
   scheduled?: boolean;
+  /** How long to wait for a busy web session to come free (busy-wait). Default 0: MoodleBusy at once. */
+  busyWaitMs?: number;
 }
 
 type ChannelOptions = Parameters<typeof createChannelClient>[0];
@@ -161,10 +163,9 @@ async function tokenChannel(c: Connection, tokenEnc: string): Promise<NonNullabl
 }
 
 /**
- * The web session channel: a rotated cookie or new sesskey is stored, an ended session forgotten (the credential then
- * turns invalid unless a usable token remains), and a successful call stamps `sessionOkAt` lazily, which also spares
- * the keepalive a visit. A request that ran out of time marks the session busy (busyUntil); the next success clears
- * the mark this client read (a newer one, set meanwhile, stays).
+ * The web session channel (web-session storedSession): a successful call stamps `sessionOkAt` lazily, which also
+ * spares the keepalive a visit. A request that ran out of time marks the session busy (busyUntil); the next success
+ * clears the mark this client read (a newer one, set meanwhile, stays).
  */
 async function webChannel(
   c: Connection,
@@ -172,32 +173,18 @@ async function webChannel(
   mobileService: () => boolean,
 ): Promise<NonNullable<ChannelOptions['session']>> {
   const { rt, user, cred, defer } = c;
-  const stored = new StoredSession(renewalDeps(rt), user.id, sessionEnc);
-  const later = (write: Promise<unknown>): Promise<void> => {
-    defer(write);
-    return write.then(
-      () => undefined,
-      () => undefined,
-    );
-  };
-  const ended = async () => {
-    if (await stored.end(mobileService())) await countRenewal(rt.store, { status: 'ended' });
-  };
+  const { stored, plumbing } = await storedSession(c, cred, sessionEnc, mobileService);
   return {
     ...c.limits,
     moodleUserId: user.moodleUserId,
-    session: {
-      cookie: await rt.key.decrypt(sessionEnc),
-      sesskey: cred.sesskeyEnc ? await rt.key.decrypt(cred.sesskeyEnc) : null,
-      onUpdate: (change) => later(stored.update(change)),
-      onEnded: () => later(ended()),
-      onSlow: (e) => console.warn({ kind: 'moodle_slow', user: user.id, ...e }),
-    },
+    session: plumbing,
     busyUntil: cred.busyUntil,
     onBusy: (until) => defer(rt.store.updateCredentialStatus(user.id, { busyUntil: until })),
     onSuccess: () => {
       const { busyUntil } = cred;
-      if (busyUntil) defer(rt.store.updateCredentialIf(user.id, { busyUntil }, { busyUntil: null }));
+      if (busyUntil) {
+        defer(rt.store.updateCredentialIf(user.id, { busyUntil }, { busyUntil: null, busyProbeAt: null }));
+      }
       if (cred.status === 'active' && !isStale(cred.sessionOkAt)) return;
       defer(stored.confirm(Date.now()));
     },
@@ -208,7 +195,8 @@ async function webChannel(
  * Moodle client for a stored credential: the token channel while the mobile web service is on and a token exists, the
  * web session otherwise (moodle/web/channel). A credential with neither needs a reconnect. An `invalid` credential
  * with a session is still tried: the session works on its own, and it renews a rejected token. While the web session
- * is busy (busyUntilOf) no client is made: MoodleBusy at once. A request (not the cron) stamps the session's use.
+ * is busy (busyUntilOf) no client is made: MoodleBusy at once, or after waiting up to `busyWaitMs` for it to come free
+ * (busy-wait), with the credential as it is then. A request (not the cron) stamps the session's use.
  */
 async function createMoodleClient(
   rt: Runtime,
@@ -216,8 +204,8 @@ async function createMoodleClient(
   defer: Defer,
   setup: MoodleClientSetup = {},
 ): Promise<MoodleApi> {
-  const { scheduled, ...limits } = setup;
-  const cred = await rt.store.getCredential(user.id);
+  const { scheduled, busyWaitMs = 0, ...limits } = setup;
+  let cred = await rt.store.getCredential(user.id);
   if (!cred) {
     throw new NeedsReconnect(
       'Moodle is not connected for this account. Reconnect in the console (browser extension or Moodle session cookie).',
@@ -226,7 +214,22 @@ async function createMoodleClient(
   let mobileService = await mobileServiceOn(rt.store);
   if (!isUsable(cred, mobileService)) throw new NeedsReconnect();
   const busyUntil = busyUntilOf(cred, mobileService);
-  if (busyUntil !== null) throw new MoodleBusy(busyUntil);
+  if (busyUntil !== null) {
+    if (busyWaitMs <= 0) throw new MoodleBusy(busyUntil);
+    const owner = { rt, user, defer, budget: limits.budget };
+    cred = await waitOutBusy(
+      {
+        store: rt.store,
+        userId: user.id,
+        busyUntil: (row, now) => busyUntilOf(row, mobileService, now),
+        probe: (row, timeoutMs) => probeSession(owner, row, () => mobileService, timeoutMs),
+        busyMs: SESSION_BUSY_MS,
+      },
+      cred,
+      busyWaitMs,
+    );
+    if (!isUsable(cred, mobileService)) throw new NeedsReconnect();
+  }
   if (!scheduled && takesWebSession(cred, mobileService) && isStale(cred.sessionUsedAt, SESSION_USE_STAMP_MS)) {
     defer(rt.store.updateCredentialStatus(user.id, { sessionUsedAt: Date.now() }));
   }
@@ -244,14 +247,18 @@ async function createMoodleClient(
   });
 }
 
-/** For `/f/*` and `/u/*`: client by user id (ticket payloads carry the id). */
-export function makeMoodleFactory(env: Env, execCtx: WaitUntil | undefined): (userId: number) => Promise<MoodleApi> {
+/** For `/f/*` and `/u/*`: client by user id (ticket payloads carry the id); a busy session is waited out briefly. */
+export function makeMoodleFactory(
+  env: Env,
+  execCtx: WaitUntil | undefined,
+  busyWaitMs = FILE_BUSY_WAIT_MS,
+): (userId: number) => Promise<MoodleApi> {
   const defer = makeDefer(execCtx);
   return async (userId) => {
     const rt = await getRuntime(env);
     const user = await rt.store.getUser(userId);
     if (!user) throw new NotFound('Account not found.');
-    return createMoodleClient(rt, user, defer);
+    return createMoodleClient(rt, user, defer, { busyWaitMs });
   };
 }
 
@@ -335,6 +342,8 @@ interface BuildContextOptions {
   touchUser?: boolean;
   /** true for the cron's own work (course sweep): it never stamps the web session's use. Default false. */
   scheduled?: boolean;
+  /** How long ctx.moodle() waits for a busy web session (MCP_BUSY_WAIT_MS …). Default 0: MoodleBusy at once. */
+  busyWaitMs?: number;
   /** true for `/mcp` requests: tool calls feed the operator statistics (not the console, not the sweep). Default false. */
   recordUsage?: boolean;
   /**
@@ -371,7 +380,7 @@ export async function buildServiceContext(
 
   const clientOpts = { maxCalls: opts.maxCalls, budget: opts.budget };
   const mailSetup = { rt, defer, trackUse: opts.touchUser !== false, ...clientOpts };
-  const moodleSetup = { ...clientOpts, scheduled: opts.scheduled };
+  const moodleSetup = { ...clientOpts, scheduled: opts.scheduled, busyWaitMs: opts.busyWaitMs };
   const mail = opts.mail ? await mailOf(env, mailSetup, user.id) : undefined;
   let moodle: Promise<MoodleApi> | null = null;
   return {

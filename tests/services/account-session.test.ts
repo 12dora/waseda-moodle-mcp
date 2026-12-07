@@ -187,11 +187,11 @@ describe('refreshFromSession', () => {
     const { store, deps } = setup();
     const { user } = await connectFromSession(deps, { session: COOKIE_A, via: 'paste' });
     const until = Date.now() + 60_000;
-    await store.updateCredentialStatus(user.id, { busyUntil: until });
+    await store.updateCredentialStatus(user.id, { busyUntil: until, busyProbeAt: until - 61_000 });
     await refreshFromSession(deps, { session: COOKIE_A });
-    expect(store.credentials.get(user.id)?.busyUntil).toBe(until);
+    expect(store.credentials.get(user.id)).toMatchObject({ busyUntil: until, busyProbeAt: until - 61_000 });
     await refreshFromSession(deps, { session: COOKIE_B });
-    expect(store.credentials.get(user.id)?.busyUntil).toBeNull();
+    expect(store.credentials.get(user.id)).toMatchObject({ busyUntil: null, busyProbeAt: null });
   });
 
   it('replaces the session after a new Moodle sign-in, so no reconnect is needed', async () => {
