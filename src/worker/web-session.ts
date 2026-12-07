@@ -15,14 +15,17 @@ import type { D1Store } from './store-d1';
 
 /** Whose session it is, and how its writes run past the response. */
 interface SessionOwner {
-  rt: { store: D1Store; key: MasterKey };
+  rt: { store: D1Store; key: MasterKey; traceUsers?: ReadonlySet<number> };
   user: UserRow;
   defer: (p: Promise<unknown>) => void;
   /** The invocation's shared budget: the check is charged to it. */
   budget?: InvocationBudget;
 }
 
-type SessionPlumbing = Pick<MoodleWebSessionOptions, 'cookie' | 'sesskey' | 'onUpdate' | 'onEnded' | 'onSlow'>;
+type SessionPlumbing = Pick<
+  MoodleWebSessionOptions,
+  'cookie' | 'sesskey' | 'onUpdate' | 'onEnded' | 'onSlow' | 'slowMs'
+>;
 
 /** Credential-health counters of one refresh or ended session (operator statistics; never activity). Never throws. */
 export async function countRenewal(store: D1Store, outcome: Pick<RenewalOutcome, 'status' | 'reason'>): Promise<void> {
@@ -42,6 +45,7 @@ export async function storedSession(
   mobileService: () => boolean,
 ): Promise<{ stored: StoredSession; plumbing: SessionPlumbing; written: () => Promise<void> }> {
   const { rt, user, defer } = o;
+  const traced = rt.traceUsers?.has(user.moodleUserId) ?? false;
   const stored = new StoredSession({ store: rt.store, key: rt.key }, user.id, sessionEnc);
   const writes: Promise<void>[] = [];
   const later = (write: Promise<unknown>): Promise<void> => {
@@ -61,7 +65,8 @@ export async function storedSession(
     sesskey: cred.sesskeyEnc ? await rt.key.decrypt(cred.sesskeyEnc) : null,
     onUpdate: (change) => later(stored.update(change)),
     onEnded: () => later(ended()),
-    onSlow: (e) => console.warn({ kind: 'moodle_slow', user: user.id, ...e }),
+    onSlow: (e) => console.warn({ kind: traced ? 'moodle_req' : 'moodle_slow', user: user.id, ...e }),
+    slowMs: traced ? 0 : undefined,
   };
   return { stored, plumbing, written: () => Promise.all(writes).then(() => undefined) };
 }

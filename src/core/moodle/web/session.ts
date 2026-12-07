@@ -12,7 +12,7 @@ import { sessionCookie } from '../wire';
 import { batches, batchFailure, type Pending, settle } from './ajax-batch';
 import { pageConfig } from './html';
 import { maintenanceError, pageError, underMaintenance } from './page-errors';
-import { arrived, best, discard, RequestLine, type Timing } from './request-line';
+import { arrived, best, discard, RequestLine, type Timing, tracePath } from './request-line';
 import type { WebPage, WebRequest, WebSession } from './types';
 
 export interface MoodleWebSessionOptions {
@@ -32,8 +32,9 @@ export interface MoodleWebSessionOptions {
   onEnded?: () => void | Promise<void>;
   /** A request ran out of time (Moodle may run on). Best effort; returning the busy mark (epoch ms) -> MoodleBusy. */
   onTimeout?: () => number | undefined;
-  /** A request took SLOW_MS or more, or ran out of time (diagnostics; path without query). Best effort. */
+  /** A request took `slowMs` or more, or ran out of time (diagnostics; path without query). Best effort. */
   onSlow?: (e: SlowRequest) => void;
+  slowMs?: number; // default SLOW_MS; 0 = every request, with its query minus the sesskey (tracing)
 }
 
 export { MAX_IN_FLIGHT } from './request-line';
@@ -168,8 +169,14 @@ export class MoodleWebSession implements WebSession {
   private noteSent(sent: Sent, timing: Timing, url: string, method: string): void {
     sent.timing = timing;
     if (timing.timedOut) sent.mark = best(() => this.opts.onTimeout?.());
-    if (!this.opts.onSlow || (timing.ms < SLOW_MS && !timing.timedOut)) return;
-    const slow = { method, path: new URL(url).pathname, ...timing, status: sent.status };
+    const { slowMs = SLOW_MS } = this.opts;
+    if (!this.opts.onSlow || (timing.ms < slowMs && !timing.timedOut)) return;
+    const slow = {
+      method,
+      path: slowMs === 0 ? tracePath(url) : new URL(url).pathname,
+      ...timing,
+      status: sent.status,
+    };
     best(() => this.opts.onSlow?.(slow));
   }
 

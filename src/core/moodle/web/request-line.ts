@@ -182,3 +182,10 @@ export class RequestLine {
     }
   }
 }
+
+/** A request's path and query for a trace log: the sesskey is dropped (it authorises writes); ids and names stay. */
+export function tracePath(url: string): string {
+  const u = new URL(url);
+  u.searchParams.delete('sesskey');
+  return `${u.pathname}${u.search}`;
+}

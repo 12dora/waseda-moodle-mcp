@@ -17,6 +17,7 @@ export interface Env {
   ALLOWED_MOODLE_USERIDS: string;
   /** Comma separated Moodle user ids of the operators who may see the usage statistics. */
   ADMIN_MOODLE_USERIDS?: string;
+  TRACE_MOODLE_USERIDS?: string;
   EXTENSION_URL?: string;
   /** 'off' disables the public-syllabus term lookup (default on). */
   SYLLABUS_LOOKUP?: string;
@@ -58,21 +59,30 @@ export function registrationMode(env: Pick<Env, 'REGISTRATION'>): 'open' | 'allo
   return (env.REGISTRATION ?? '').trim().toLowerCase() === 'open' ? 'open' : 'allowlist';
 }
 
-export function allowedMoodleUserIds(env: Pick<Env, 'ALLOWED_MOODLE_USERIDS'>): Set<number> {
+/** Moodle user ids in a comma / space / semicolon separated list. */
+function idSet(list: string | undefined): Set<number> {
   const out = new Set<number>();
-  for (const part of (env.ALLOWED_MOODLE_USERIDS ?? '').split(/[\s,;]+/)) {
+  for (const part of (list ?? '').split(/[\s,;]+/)) {
     if (/^\d+$/.test(part)) out.add(Number(part));
   }
   return out;
 }
 
+export function allowedMoodleUserIds(env: Pick<Env, 'ALLOWED_MOODLE_USERIDS'>): Set<number> {
+  return idSet(env.ALLOWED_MOODLE_USERIDS);
+}
+
 /** Operator Moodle user ids (usage statistics); parsed like the allowlist. */
 export function adminMoodleUserIds(env: Pick<Env, 'ADMIN_MOODLE_USERIDS'>): Set<number> {
-  const out = new Set<number>();
-  for (const part of (env.ADMIN_MOODLE_USERIDS ?? '').split(/[\s,;]+/)) {
-    if (/^\d+$/.test(part)) out.add(Number(part));
-  }
-  return out;
+  return idSet(env.ADMIN_MOODLE_USERIDS);
+}
+
+/**
+ * Moodle user ids whose every Moodle web request is logged (`moodle_req`: path with the query minus the sesskey,
+ * timing) for performance attribution; operator diagnostics, normally empty.
+ */
+export function traceMoodleUserIds(env: Pick<Env, 'TRACE_MOODLE_USERIDS'>): Set<number> {
+  return idSet(env.TRACE_MOODLE_USERIDS);
 }
 
 /** Google OAuth client of the mail connection; null = mail is not configured. */

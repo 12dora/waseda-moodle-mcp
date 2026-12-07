@@ -22,7 +22,7 @@ import { isUsable } from '../core/services/account';
 import { type RenewalDeps, refreshCredential, rejectToken } from '../core/services/credential-renewal';
 import { clientLabel } from '../core/usage';
 import { waitOutBusy } from './busy-wait';
-import { type Env, googleClientOf, type McpProps, publicUrlOf } from './env';
+import { type Env, googleClientOf, type McpProps, publicUrlOf, traceMoodleUserIds } from './env';
 import { mobileServiceOn, setMobileService } from './site-flag';
 import { createD1Store, type D1Store } from './store-d1';
 import { countRenewal, probeSession, storedSession } from './web-session';
@@ -45,6 +45,8 @@ interface Runtime {
   store: D1Store;
   key: MasterKey;
   signer: Signer;
+  /** Users whose Moodle web requests are all logged (env TRACE_MOODLE_USERIDS). */
+  traceUsers: ReadonlySet<number>;
 }
 
 type Defer = (p: Promise<unknown>) => void;
@@ -63,6 +65,7 @@ export function getRuntime(env: Env): Promise<Runtime> {
       store: createD1Store(env.DB),
       key,
       signer: createSigner(key),
+      traceUsers: traceMoodleUserIds(env),
     }));
     // a bad MASTER_KEY must not stay cached as a rejected promise forever
     rt.catch(() => runtimes.delete(env));
