@@ -110,7 +110,9 @@ describe('mergeDueEvents', () => {
       evidence: null,
       sourceUrl: null,
       isNew: false,
+      key: 'cm:5005',
       submission: null,
+      mark: null,
     });
   });
 

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MoodleError } from '../../src/core/errors';
+import { withKey } from '../../src/core/services/due-key';
 import { attachSubmissions } from '../../src/core/services/submission';
 import { callBatch } from '../../src/core/services/submission/batch';
 import type { DueItem } from '../../src/core/types';
@@ -15,7 +16,7 @@ afterEach(() => {
 });
 
 function item(patch: Partial<DueItem>): DueItem {
-  return {
+  return withKey({
     kind: 'assign',
     courseId: 99101,
     courseName: '総合日本語３Ｘ',
@@ -34,8 +35,9 @@ function item(patch: Partial<DueItem>): DueItem {
     sourceUrl: null,
     isNew: false,
     submission: null,
+    mark: null,
     ...patch,
-  };
+  });
 }
 
 const row = (cmid: number, status: string, grade = '') => `<tr data-mdl-overview-cmid="${cmid}">

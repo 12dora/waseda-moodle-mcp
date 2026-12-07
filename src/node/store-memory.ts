@@ -23,10 +23,12 @@ import {
   ACTION_STATUS_FROM,
   type ActionStatus,
   DEFAULT_SETTINGS,
+  type DueMark,
   type InferredSchedule,
   type UploadedDraftFile,
   type UserSettings,
 } from '../core/types';
+import { MemoryDueMarks } from './due-marks-memory';
 import { type PersistedState, restoredSettings, StateFile } from './state-file';
 import { WorkerOnlyMethods } from './store-worker-only';
 
@@ -60,11 +62,15 @@ export class MemoryStore extends WorkerOnlyMethods implements Store {
   private readonly courseSnapshots = new Map<string, CourseSnapshotRow>();
   private readonly syllabusCache = new Map<string, { json: string; fetchedAt: number }>();
   private readonly inferredSchedules = new Map<string, InferredSchedule>(); // `${userId}:${courseId}`
+  private readonly dueMarks = new MemoryDueMarks(() => this.persist());
   private readonly sweptAt = new Map<number, number>(); // not persisted: a restart sweeps everyone again
   private auditRows: AuditRow[] = [];
   private nextUserId = 1;
   private nextAuditId = 1;
   private readonly file: StateFile | undefined;
+  readonly listDueMarks = async (userId: number): Promise<DueMark[]> => this.dueMarks.list(userId);
+  readonly putDueMark = async (userId: number, mark: DueMark): Promise<void> => this.dueMarks.put(userId, mark);
+  readonly deleteDueMark = async (userId: number, key: string): Promise<boolean> => this.dueMarks.delete(userId, key);
 
   constructor(opts: MemoryStoreOptions = {}) {
     super();
@@ -85,6 +91,7 @@ export class MemoryStore extends WorkerOnlyMethods implements Store {
     for (const [k, v] of Object.entries(data.inferred ?? {})) {
       if (v.checkedAt >= inferredCutoff) this.inferredSchedules.set(k, v);
     }
+    this.dueMarks.restore(data.dueMarks);
     const maxId = Math.max(0, ...this.users.keys());
     this.nextUserId = Math.max(data.nextUserId ?? 1, maxId + 1);
   }
@@ -105,6 +112,7 @@ export class MemoryStore extends WorkerOnlyMethods implements Store {
       actions: [...this.actions.values()],
       syllabus: Object.fromEntries(this.syllabusCache),
       inferred: Object.fromEntries(this.inferredSchedules),
+      dueMarks: this.dueMarks.snapshot(),
     });
   }
 
@@ -166,6 +174,7 @@ export class MemoryStore extends WorkerOnlyMethods implements Store {
       dropOwnedBy(rows, userId);
     }
     for (const k of this.inferredSchedules.keys()) if (k.startsWith(`${userId}:`)) this.inferredSchedules.delete(k);
+    this.dueMarks.dropUser(userId);
     this.auditRows = this.auditRows.filter((r) => r.userId !== userId);
     this.persist();
   }

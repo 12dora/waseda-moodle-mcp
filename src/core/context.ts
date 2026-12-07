@@ -10,6 +10,7 @@ import type {
   ActionStatus,
   Approval,
   ConnectVia,
+  DueMark,
   InferredSchedule,
   Scope,
   UploadedDraftFile,
@@ -386,6 +387,12 @@ export interface Store extends MailAccessMethods {
   // class times inferred from Moodle attendance sessions (per user; an entry with no slots means "looked, found none")
   getInferredSchedules(userId: number): Promise<Map<number, InferredSchedule>>;
   putInferredSchedules(userId: number, schedules: ReadonlyMap<number, InferredSchedule>): Promise<void>;
+  // manual due marks (services/due-marks; the Worker store's writes also drop the user's console copies)
+  listDueMarks(userId: number): Promise<DueMark[]>;
+  /** Inserts or replaces the mark of its key; beyond MAX_DUE_MARKS the user's oldest marks are dropped. */
+  putDueMark(userId: number, mark: DueMark): Promise<void>;
+  /** false when there was no such mark. */
+  deleteDueMark(userId: number, key: string): Promise<boolean>;
 
   // secret ICS calendar feed (Worker only; the local entry throws)
   getCalendarFeed(userId: number): Promise<CalendarFeedInfo | null>;

@@ -1,5 +1,6 @@
 /**
- * The user's own progress on due items: assignment submissions, quiz attempts, questionnaire answers.
+ * The user's own progress on due items: assignment submissions, quiz attempts, questionnaire answers, and on the web
+ * channel forum posts (forum-posts.ts; the web service has no per-user post list, so forums stay unchecked there).
  * The calendar keeps listing questionnaires after they are answered and quizzes whatever the attempts, so the
  * listing asks Moodle: round 1 resolves course modules to instance ids (one batched call), round 2 reads the
  * statuses (one more). On the web channel there is no batch: statuses are read from pages within the call budget
@@ -17,7 +18,8 @@ import { parseQuizState, quizAccessRequest, quizAttemptsRequest } from './quiz';
 import { readWebStatuses, type WebStatusMode } from './web-status';
 
 type Kind = 'assign' | 'quiz' | 'questionnaire';
-type Target = DueItem & { cmid: number; kind: Kind };
+type Target = DueItem & { cmid: number; kind: Kind | 'forum' };
+type TemplateTarget = Target & { kind: Kind };
 type Statuses = Map<number, DueSubmission | null>;
 
 /** Default cap: one or two batched calls for the MCP / console due list. The overview passes a higher cap. */
@@ -31,7 +33,15 @@ interface AttachSubmissionsOptions {
   webStatus?: WebStatusMode;
 }
 
-const isTarget = (i: DueItem): i is Target => i.cmid !== null && CHECKED_KINDS.has(i.kind) && !i.closed;
+/**
+ * A standard forum (mod_forum): the posts page read for it lists only those. Advanced forums (mod_hsuforum, also kind
+ * 'forum') have their own posts page, not read yet: they stay unchecked and cost no request.
+ */
+const isStandardForum = (i: DueItem) => i.kind === 'forum' && !/\/mod\/hsuforum\//.test(i.url);
+
+/** `web`: standard forums count too (their posts are read from a page). */
+const isTarget = (i: DueItem, web: boolean): i is Target =>
+  i.cmid !== null && !i.closed && (CHECKED_KINDS.has(i.kind) || (web && isStandardForum(i)));
 
 function checkLimit(v: number | undefined): number {
   if (typeof v !== 'number' || !Number.isFinite(v)) return DEFAULT_CHECKED;
@@ -55,11 +65,11 @@ function byNearness(now: number, a: DueItem, b: DueItem): number {
 }
 
 /** Distinct cmids, nearest deadline first. */
-function pickTargets(items: readonly DueItem[], max: number): Target[] {
+function pickTargets(items: readonly DueItem[], max: number, web: boolean): Target[] {
   const seen = new Set<number>();
   const out: Target[] = [];
   for (const item of items) {
-    if (!isTarget(item) || seen.has(item.cmid)) continue;
+    if (!isTarget(item, web) || seen.has(item.cmid)) continue;
     seen.add(item.cmid);
     out.push(item);
   }
@@ -77,10 +87,13 @@ function instanceOf(data: unknown, kind: Kind): number | null {
   return typeof cm.instance === 'number' && cm.instance > 0 ? cm.instance : null;
 }
 
-const moduleRequest = (t: Target): BatchRequest => ({ fn: 'core_course_get_course_module', args: { cmid: t.cmid } });
+const moduleRequest = (t: TemplateTarget): BatchRequest => ({
+  fn: 'core_course_get_course_module',
+  args: { cmid: t.cmid },
+});
 
 /** cmid -> instance id for the assignments and quizzes (questionnaires are read by cmid). */
-async function resolveInstances(api: MoodleApi, targets: readonly Target[]): Promise<Map<number, number>> {
+async function resolveInstances(api: MoodleApi, targets: readonly TemplateTarget[]): Promise<Map<number, number>> {
   const needed = targets.filter((t) => t.kind !== 'questionnaire');
   const results = await callBatch(api, needed.map(moduleRequest));
   const out = new Map<number, number>();
@@ -100,7 +113,7 @@ interface Job {
   requests: BatchRequest[];
 }
 
-function requestsFor(t: Target, instance: number | undefined, moodleUserId: number): BatchRequest[] {
+function requestsFor(t: TemplateTarget, instance: number | undefined, moodleUserId: number): BatchRequest[] {
   if (t.kind === 'questionnaire') return [questionnaireRequest(t.cmid, moodleUserId)];
   if (instance === undefined) return [];
   if (t.kind === 'assign') return [assignStatusRequest(instance)];
@@ -116,9 +129,11 @@ function parseJob(kind: Kind, results: readonly BatchResult[]): DueSubmission | 
   return parseQuizState({ attempts: main.data, access: extra?.ok ? extra.data : null });
 }
 
+/** Forums are not read here (left absent, so unchecked). */
 async function readTemplateStatuses(api: MoodleApi, targets: readonly Target[]): Promise<Statuses> {
-  const instances = await resolveInstances(api, targets);
-  const jobs: Job[] = targets.map((t) => ({
+  const own = targets.filter((t): t is TemplateTarget => t.kind !== 'forum');
+  const instances = await resolveInstances(api, own);
+  const jobs: Job[] = own.map((t) => ({
     cmid: t.cmid,
     kind: t.kind,
     requests: requestsFor(t, instances.get(t.cmid), api.moodleUserId),
@@ -183,14 +198,20 @@ async function statesFor(ctx: ServiceContext, targets: readonly Target[], mode?:
   return out;
 }
 
-/** A submitted item is no longer outstanding: it cannot be overdue. */
+/** A submitted (or posted to) item is no longer outstanding: it cannot be overdue, even when done late. */
 function withState(item: DueItem, state: DueSubmission | null): DueItem {
   return { ...item, submission: state, overdue: state?.status === 'submitted' ? false : item.overdue };
 }
 
+/** Whether forums are checked: only the web channel can read the user's posts (a page per course). */
+async function readsForums(ctx: ServiceContext, items: readonly DueItem[]): Promise<boolean> {
+  if (!items.some((i) => isTarget(i, true) && i.kind === 'forum')) return false;
+  return (await ctx.moodle()).channel === 'web';
+}
+
 /**
- * Adds `submission` to assignments, quizzes and questionnaires (with a cmid, not closed); everything else keeps
- * its value. Never throws: on any failure the items come back unchanged.
+ * Adds `submission` to assignments, quizzes and questionnaires (and forums on the web channel) with a cmid, not
+ * closed; everything else keeps its value. Never throws: on any failure the items come back unchanged.
  */
 export async function attachSubmissions(
   ctx: ServiceContext,
@@ -198,11 +219,12 @@ export async function attachSubmissions(
   opts: AttachSubmissionsOptions = {},
 ): Promise<DueItem[]> {
   try {
-    const targets = pickTargets(items, checkLimit(opts.maxSubmissionChecks));
+    const web = await readsForums(ctx, items);
+    const targets = pickTargets(items, checkLimit(opts.maxSubmissionChecks), web);
     if (targets.length === 0) return items;
     const states = await statesFor(ctx, targets, opts.webStatus);
     return items.map((item) => {
-      if (!isTarget(item) || !states.has(item.cmid)) return item;
+      if (!isTarget(item, web) || !states.has(item.cmid)) return item;
       return withState(item, states.get(item.cmid) ?? null);
     });
   } catch {

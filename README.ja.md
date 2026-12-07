@@ -206,6 +206,7 @@ Cookie のコピー方法は [クイックスタート](#クイックスター�
 | ツール | 用途 | アクセス |
 |---|---|---|
 | `get_due_items` | 課題・締切を日別またはコース別（`group_by=course`）にまとめて取得。提出済みは取り消し線付きで同じグループに残る。提出状況と巡回結果を含む | read |
+| `mark_due_item` | 締切項目を「完了」または「自分の課題ではない」としてマーク、または解除。サーバー側で、Moodle は変更しない | read スコープ |
 | `list_courses` | 履修中のコース（`scope`：`mine` または `all`） | read |
 | `get_course` | 1 コースのセクションと活動 | read |
 | `search_course_content` | 活動・セクション・ファイル名を検索 | read |

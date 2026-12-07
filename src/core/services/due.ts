@@ -5,6 +5,8 @@ import { MoodleError } from '../errors';
 import { decodeEntities } from '../html';
 import { isMidnight, isoJst, nowSec, toMs } from '../time';
 import type { DueItem, DueKind, DueList } from '../types';
+import { withKey } from './due-key';
+import { applyDueMarks, loadDueMarks } from './due-marks';
 import { resolveScope } from './scope';
 import { attachSubmissions } from './submission';
 import type { WebStatusMode } from './submission/web-status';
@@ -110,7 +112,7 @@ function buildRow(evs: RawActionEvent[], now: number): Row | null {
   const overdue = dueTs !== null && dueTs < now;
   return {
     sort: dueTs ?? opensTs ?? 0,
-    item: {
+    item: withKey({
       kind: dueKind(first.modulename),
       courseId: Number(first.course?.id ?? 0),
       courseName: decodeEntities(first.course?.fullname ?? ''),
@@ -129,7 +131,8 @@ function buildRow(evs: RawActionEvent[], now: number): Row | null {
       sourceUrl: null,
       isNew: false,
       submission: null,
-    },
+      mark: null,
+    }),
   };
 }
 
@@ -234,7 +237,7 @@ interface DueOptions {
   courseId?: number;
   /** Only these kinds (empty / undefined = all). Applied before the progress look-up, which then checks fewer items. */
   kinds?: readonly DueKind[];
-  /** false drops items the user already handed in (default true: they are listed apart). */
+  /** false drops items the user already handed in or marked done (default true: they are listed apart). */
   includeSubmitted?: boolean;
   /** 'cached': the sweep reads the stored course snapshots and refreshes none (calendar feed; the cron keeps them). */
   sweep?: 'live' | 'cached';
@@ -259,6 +262,7 @@ export async function getDueItems(ctx: ServiceContext, opts: DueOptions = {}): P
   const to = now + clamp(opts.daysAhead, 1, 120, 14) * DAY;
   const api = await ctx.moodle();
 
+  const marks = loadDueMarks(ctx); // the user's manual marks: one store read, applied after the statuses
   // the scope is resolved while the calendar pages are read; the due list uses cached syllabus terms only (they just
   // shape the course suggestion): the public syllabus site can hang, and its fetches would share the invocation's
   // subrequest cap with the Moodle reads
@@ -286,10 +290,13 @@ export async function getDueItems(ctx: ServiceContext, opts: DueOptions = {}): P
   const wanted = kindFilter(opts.kinds);
   const listed = [...sweep.calendar, ...sweep.items].filter(wanted);
   const others = otherCourses.filter(wanted);
-  const checked = await attachSubmissions(ctx, [...listed, ...others], {
+  const statuses = await attachSubmissions(ctx, [...listed, ...others], {
     maxSubmissionChecks: opts.maxSubmissionChecks,
     webStatus: opts.webStatus,
   });
+  // "done" counts as submitted (so include_submitted=false drops it too); "not mine" stays, flagged: each surface
+  // decides whether to list it (the console shows it to undo, the MCP tool and the feed hide it)
+  const checked = applyDueMarks(statuses, await marks);
   const keep = opts.includeSubmitted === false ? notSubmitted : () => true;
 
   return {

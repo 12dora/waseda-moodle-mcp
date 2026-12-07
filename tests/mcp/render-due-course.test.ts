@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_TEXT_CHARS } from '../../src/core/mcp/render/common';
 import { renderDueByCourse } from '../../src/core/mcp/render/due-course';
+import { withKey } from '../../src/core/services/due-key';
 import type { DueItem, DueList, DueSubmission } from '../../src/core/types';
 
 const LIMIT = MAX_TEXT_CHARS + 200;
 
 function due(patch: Partial<DueItem>): DueItem {
-  return {
+  return withKey({
     kind: 'assign',
     courseId: 101,
     courseName: 'Course A',
@@ -25,8 +26,9 @@ function due(patch: Partial<DueItem>): DueItem {
     sourceUrl: null,
     isNew: false,
     submission: null,
+    mark: null,
     ...patch,
-  };
+  });
 }
 
 const progress = (patch: Partial<DueSubmission>): DueSubmission => ({
@@ -90,6 +92,15 @@ describe('renderDueByCourse', () => {
     expect(t).toContain('~~Handed in~~ ✓ submitted 2026-10-11 Sun 15:29 — Course A');
     expect(t).toContain('Late report — Course A — due 2026-10-10 Sat 23:59 — OVERDUE (cmid 1)');
     expect(t).toContain('[draft saved — not submitted]');
+  });
+
+  it('lists not-mine items (include_hidden) tagged in their bucket but leaves them out of the counts', () => {
+    const t = renderDueByCourse(
+      dueList([due({ name: 'Mine', cmid: 1 }), due({ name: 'Theirs', cmid: 2, overdue: true, mark: 'not_mine' })]),
+    );
+    expect(t).toContain('— overdue 0 · to do 1 · draft 0 · submitted 0');
+    expect(t).toContain('Theirs — Course A');
+    expect(t).toContain('(cmid 2) [marked not mine]');
   });
 
   it('lists courses in scope order then extras, and keeps zeros in the counts line', () => {

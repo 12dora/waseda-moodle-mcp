@@ -1,31 +1,34 @@
 import { describe, expect, it } from 'vitest';
+import { withKey } from '../../src/core/services/due-key';
 import type { DueItem, TimetableClass, TimetableDay } from '../../src/core/types';
 import { type FeedData, reconnectFeed, renderFeed } from '../../src/worker/calendar/feed';
 
 const NOW = Date.UTC(2026, 9, 15, 3, 0, 0);
 const HOST = 'wasemoodle.example.com';
 
-const due = (over: Partial<DueItem> = {}): DueItem => ({
-  kind: 'assign',
-  courseId: 11,
-  courseName: 'Strategic Marketing',
-  cmid: 501,
-  name: 'Report 1',
-  opensAt: null,
-  dueAt: '2026-10-16T23:59:00+09:00',
-  midnightDue: false,
-  overdue: false,
-  closed: false,
-  notOpenYet: false,
-  url: 'https://wsdmoodle.waseda.jp/mod/assign/view.php?id=501',
-  action: 'Add submission',
-  source: 'calendar',
-  evidence: null,
-  sourceUrl: null,
-  isNew: false,
-  submission: null,
-  ...over,
-});
+const due = (over: Partial<DueItem> = {}): DueItem =>
+  withKey({
+    kind: 'assign',
+    courseId: 11,
+    courseName: 'Strategic Marketing',
+    cmid: 501,
+    name: 'Report 1',
+    opensAt: null,
+    dueAt: '2026-10-16T23:59:00+09:00',
+    midnightDue: false,
+    overdue: false,
+    closed: false,
+    notOpenYet: false,
+    url: 'https://wsdmoodle.waseda.jp/mod/assign/view.php?id=501',
+    action: 'Add submission',
+    source: 'calendar',
+    evidence: null,
+    sourceUrl: null,
+    isNew: false,
+    submission: null,
+    mark: null,
+    ...over,
+  });
 
 const klass = (over: Partial<TimetableClass> = {}): TimetableClass => ({
   courseId: 11,
@@ -145,6 +148,24 @@ describe('due events', () => {
     expect(a).not.toMatch(/-2@/);
     expect(b).not.toMatch(/-2@/);
     expect(uids(render([week2, week1]))).toEqual([b, a]);
+  });
+
+  it('keeps the UID of an item without a cmid what it was before the keys existed, and matches its tx: key', () => {
+    const item = due({ cmid: null });
+    expect(uids(render([item]))).toEqual([`wmm-due-1j3jjcwx0ar@${HOST}`]);
+    expect(item.key).toBe('tx:1j3jjcwx0ar');
+    expect(due().key).toBe('cm:501');
+  });
+
+  it('leaves out items marked done or not mine', () => {
+    const done = { status: 'submitted' as const, canContinue: false, submittedAt: null, graded: false, note: null };
+    const ics = render([
+      due({ cmid: 1, mark: 'done', submission: { ...done, via: 'manual' }, overdue: false }),
+      due({ cmid: 2, mark: 'not_mine' }),
+      due({ cmid: 3, submission: { ...done, via: 'forum_posts', late: true } }),
+      due({ cmid: 4 }),
+    ]);
+    expect(uids(ics)).toEqual([`wmm-due-4@${HOST}`]);
   });
 
   it('keeps UIDs unique when two items share a cmid', () => {

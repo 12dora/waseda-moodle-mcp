@@ -114,6 +114,7 @@ const USER_OWNED_TABLES = [
   'upload_drafts',
   'course_snapshots',
   'inferred_schedules',
+  'due_marks',
   'calendar_feeds',
   'console_cache',
   'mail_credentials',

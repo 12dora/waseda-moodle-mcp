@@ -207,7 +207,9 @@ describe('dropCoveredText', () => {
     evidence: null,
     sourceUrl: null,
     isNew: false,
+    key: 'cm:50',
     submission: null,
+    mark: null,
   };
   const text = (over: Partial<DueItem>): DueItem => ({
     ...base,

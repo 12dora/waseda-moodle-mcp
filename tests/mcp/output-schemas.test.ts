@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { courseTools } from '../../src/core/mcp/tools/courses';
 import type { ToolDef } from '../../src/core/mcp/tools/define';
+import { dueMarkTools } from '../../src/core/mcp/tools/due-marks';
 import { createUploadLinkTool, getFileTool } from '../../src/core/mcp/tools/files';
 import { myCoursesTools } from '../../src/core/mcp/tools/my-courses';
 import { quizReviewTools } from '../../src/core/mcp/tools/quiz-review';
@@ -15,6 +16,7 @@ import { OUTPUT_SAMPLES } from '../fixtures/output-samples';
 
 const TOOLS: ToolDef[] = [
   ...courseTools,
+  ...dueMarkTools,
   ...myCoursesTools,
   ...timetableTools,
   ...scheduleTools,
@@ -37,7 +39,7 @@ const outputOf = (name: string) => {
 describe('tool output schemas', () => {
   it('every tool has an output schema and a sample payload, and nothing else has a sample', () => {
     const names = TOOLS.map((t) => t.name).sort();
-    expect(names).toHaveLength(31);
+    expect(names).toHaveLength(32);
     expect(Object.keys(OUTPUT_SAMPLES).sort()).toEqual(names);
   });
 
@@ -58,6 +60,7 @@ describe('tool output schemas', () => {
 
   it.each([
     ['get_due_items', { items: 'not a list' }],
+    ['mark_due_item', { key: 'cm:1' }],
     ['list_courses', {}],
     ['prepare_message', { actionId: 'a' }],
     ['confirm_action', { actionId: 'a', status: 1, message: 'x' }],

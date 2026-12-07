@@ -89,11 +89,31 @@ const SUBMISSION_TAGS: Partial<Record<NonNullable<DueItem['submission']>['status
   reopened: 'reopened for resubmission',
 };
 
-/** Progress the user still has to act on; submitted items use the struck mark; "none" needs no tag. */
+/** A forum checked and found without a post of the user's: still to do (an unchecked one has no tag). */
+const notPosted = (i: DueItem) => i.submission?.status === 'none' && i.submission.via === 'forum_posts';
+
+/** Progress the user still has to act on; submitted items use the struck mark; "none" needs no tag (see notPosted). */
 function submissionTag(i: DueItem): string {
+  if (notPosted(i)) return ' [no post yet]';
   const text = i.submission ? SUBMISSION_TAGS[i.submission.status] : undefined;
   return text ? ` [${text}]` : '';
 }
+
+/** How a done item was done, when not a plain Moodle submission: "(posted)", "(marked done)", "(late)". */
+function doneHow(i: DueItem): string {
+  const how: string[] = [];
+  if (i.submission?.via === 'forum_posts') how.push('posted');
+  if (i.submission?.via === 'manual') how.push('marked done');
+  if (i.submission?.late) how.push('late');
+  return how.length > 0 ? ` (${how.join(', ')})` : '';
+}
+
+/**
+ * The key mark_due_item takes, last on the line, only where `(cmid N)` does not already give it (`cm:N`); "not mine"
+ * items (listed with include_hidden) say so.
+ */
+const keyTag = (i: DueItem) =>
+  `${i.mark === 'not_mine' ? ' [marked not mine]' : ''}${i.key === `cm:${i.cmid}` ? '' : ` key ${i.key}`}`;
 
 /** The id get_activity needs; announcement items have none (their link is printed under the line). */
 const cmidTag = (i: DueItem) => (i.cmid !== null ? ` (cmid ${i.cmid})` : '');
@@ -102,7 +122,7 @@ const cmidTag = (i: DueItem) => (i.cmid !== null ? ` (cmid ${i.cmid})` : '');
 const againNote = (i: DueItem) => (i.kind === 'assign' ? ' (can still edit)' : ' (can answer again)');
 
 function submittedMark(i: DueItem): string {
-  const name = `~~${oneLine(i.name, 90)}~~ ✓ submitted`;
+  const name = `~~${oneLine(i.name, 90)}~~ ✓ submitted${doneHow(i)}`;
   const at = i.submission?.submittedAt;
   const again = i.submission?.canContinue ? againNote(i) : '';
   return `${at ? `${name} ${fmt(at)}` : name}${again}`;
@@ -118,7 +138,7 @@ export function dueLine(i: DueItem): string {
   const fresh = i.isNew ? ' — NEW' : '';
   const verify = i.source === 'text' || i.evidence ? ' — mentioned in course text — verify' : '';
   const head = `- [${i.kind}] ${itemLabel(i)} — ${oneLine(i.courseName, 60)} — ${dueWhen(i)}`;
-  return `${head}${verify}${late}${fresh}${submissionTag(i)}${cmidTag(i)}${evidenceLine(i)}`;
+  return `${head}${verify}${late}${fresh}${submissionTag(i)}${cmidTag(i)}${keyTag(i)}${evidenceLine(i)}`;
 }
 
 /** Newest first: NEW ones, then the higher cmid (added later). Stable otherwise. */
@@ -137,6 +157,8 @@ export interface DueView {
   stdio?: boolean;
   kinds?: readonly DueKind[];
   includeSubmitted?: boolean;
+  /** Items marked "not mine" left out of the list. */
+  hidden?: number;
 }
 
 interface Section {
@@ -274,9 +296,16 @@ function fitSections(groups: Map<DueGroup, DueItem[]>, budget: number, view: Due
   return out;
 }
 
-function closedSummary(closed: DueItem[]): string {
-  const names = closed.map((i) => `${oneLine(i.name, 40)} (${oneLine(i.courseName, 30)})`).join(', ');
-  return clip(`${plural(closed.length, 'closed item')} no longer accepted: ${names}`, 400);
+const closedName = (i: DueItem) => `${oneLine(i.name, 40)} (${oneLine(i.courseName, 30)})`;
+
+/** Closed items; ones marked not mine (listed only with include_hidden) are named apart, tagged, and not counted. */
+function closedSummary(closed: DueItem[], notMine: DueItem[]): string {
+  const parts: string[] = [];
+  if (closed.length > 0) {
+    parts.push(`${plural(closed.length, 'closed item')} no longer accepted: ${closed.map(closedName).join(', ')}`);
+  }
+  if (notMine.length > 0) parts.push(`closed, [marked not mine]: ${notMine.map(closedName).join(', ')}`);
+  return clip(parts.join('; '), 400);
 }
 
 /** Calendar items of enrolled courses outside the scope that are still open: upcoming ones first, then overdue. */
@@ -328,6 +357,12 @@ function filterNote({ kinds, includeSubmitted }: DueView): string[] {
   return parts.length > 0 ? [`Filtered: ${parts.join('; ')}.`] : [];
 }
 
+function hiddenNote(hidden: number | undefined): string[] {
+  if (!hidden) return [];
+  const are = hidden === 1 ? 'is' : 'are';
+  return [`${plural(hidden, 'item')} marked not mine ${are} hidden (include_hidden=true lists them).`];
+}
+
 function sectionLines(sections: Map<DueGroup, Section>, view: DueView): string[] {
   const body: string[] = [];
   for (const g of DISPLAY_ORDER) {
@@ -348,10 +383,11 @@ function outstandingLine(list: DueList, outstanding: number, window: string): st
 
 /** Head, other-courses block and footer shared by the date and course renderers. */
 export function dueLayout(list: DueList, view: DueView) {
-  const submitted = list.items.filter(isSubmitted).length;
-  const outstanding = list.items.length - submitted;
+  const outstanding = list.items.filter((i) => !isSubmitted(i) && i.mark !== 'not_mine').length;
   const window = `${list.windowFrom.slice(0, 10)} and ${list.windowTo.slice(0, 10)}`;
-  const closed = list.items.filter((i) => i.closed && !isSubmitted(i));
+  const closedAll = list.items.filter((i) => i.closed && !isSubmitted(i));
+  const closed = closedAll.filter((i) => i.mark !== 'not_mine');
+  const closedNotMine = closedAll.filter((i) => i.mark === 'not_mine'); // only present with include_hidden
   const notes: string[] = [];
   if (list.truncated) notes.push('(More events exist than could be loaded; narrow with course_id or days_ahead.)');
   notes.push(...dueFooter(list));
@@ -359,11 +395,12 @@ export function dueLayout(list: DueList, view: DueView) {
     head: [
       'Assignments & deadlines. Times are JST; a deadline at 00:00 is shown as the previous day 24:00.',
       ...filterNote(view),
+      ...hiddenNote(view.hidden),
       outstandingLine(list, outstanding, window),
     ],
     other: otherCoursesSection(list),
     notes,
-    tail: closed.length > 0 ? [closedSummary(closed)] : [],
+    tail: closedAll.length > 0 ? [closedSummary(closed, closedNotMine)] : [],
   };
 }
 

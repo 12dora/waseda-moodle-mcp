@@ -22,6 +22,7 @@ import { getCourseUpdates } from '../../src/core/services/sweep';
 import { getSyllabusDetails } from '../../src/core/services/syllabus-details';
 import type { Course, CourseUpdate, DueList, ScheduleOverride, Scope } from '../../src/core/types';
 import { DEFAULT_SETTINGS } from '../../src/core/types';
+import { dueItem } from '../helpers/due-item';
 import { type FakeContextOptions, makeFakeContext } from '../helpers/fake-context';
 import { makeFakeMail } from '../helpers/fake-mail';
 
@@ -59,6 +60,7 @@ const WRITE: Scope[] = ['moodle:read', 'moodle:write'];
 
 const READ_TOOLS = [
   'get_due_items',
+  'mark_due_item',
   'list_courses',
   'set_my_courses',
   'get_course_updates',
@@ -146,18 +148,18 @@ describe('tool registration', () => {
     expect(names).toEqual([...READ_TOOLS].sort());
   });
 
-  it('adds write tools and create_upload_link for write scope in worker mode (37 tools)', async () => {
+  it('adds write tools and create_upload_link for write scope in worker mode (38 tools)', async () => {
     const client = await connect(fake({ scopes: WRITE }).ctx);
     const names = (await client.listTools()).tools.map((t) => t.name).sort();
     expect(names).toEqual([...READ_TOOLS, ...WRITE_TOOLS, 'create_upload_link'].sort());
-    expect(names).toHaveLength(37);
+    expect(names).toHaveLength(38);
   });
 
   it('drops create_upload_link in stdio mode and offers local paths instead of upload ids', async () => {
     const client = await connect(fake({ scopes: WRITE, mode: 'stdio', publicUrl: '' }).ctx);
     const tools = (await client.listTools()).tools;
     expect(tools.map((t) => t.name)).not.toContain('create_upload_link');
-    expect(tools).toHaveLength(36);
+    expect(tools).toHaveLength(37);
     const props = submissionProps(tools);
     expect(props.upload_id).toBeUndefined();
     expect(props.files?.items?.properties?.path).toBeDefined();
@@ -173,7 +175,7 @@ describe('tool registration', () => {
 
     const write = await connect(fake({ scopes: WRITE, mail }).ctx);
     const writeNames = (await write.listTools()).tools.map((t) => t.name);
-    expect(writeNames).toHaveLength(37 + 4);
+    expect(writeNames).toHaveLength(38 + 4);
     expect(writeNames).toEqual(
       expect.arrayContaining(['search_mail', 'get_mail', 'prepare_mail_send', 'prepare_mail_reply']),
     );
@@ -181,10 +183,10 @@ describe('tool registration', () => {
 
   it('does not add mail tools without ctx.mail, including stdio', async () => {
     const worker = await connect(fake({ scopes: WRITE }).ctx);
-    expect((await worker.listTools()).tools).toHaveLength(37);
+    expect((await worker.listTools()).tools).toHaveLength(38);
     const local = await connect(fake({ scopes: WRITE, mode: 'stdio', publicUrl: '' }).ctx);
     const localNames = (await local.listTools()).tools.map((t) => t.name);
-    expect(localNames).toHaveLength(36);
+    expect(localNames).toHaveLength(37);
     expect(localNames).not.toContain('search_mail');
   });
 
@@ -217,7 +219,7 @@ describe('tool registration', () => {
   it('advertises an object output schema for every tool', async () => {
     const client = await connect(fake({ scopes: WRITE }).ctx);
     const tools = (await client.listTools()).tools;
-    expect(tools).toHaveLength(37);
+    expect(tools).toHaveLength(38);
     for (const t of tools) {
       expect((t.outputSchema as { type?: string } | undefined)?.type, t.name).toBe('object');
     }
@@ -244,28 +246,7 @@ const dueList: DueList = {
   generatedAt: '2026-10-14T12:00:00+09:00',
   windowFrom: '2026-10-14T12:00:00+09:00',
   windowTo: '2026-10-21T12:00:00+09:00',
-  items: [
-    {
-      kind: 'assign',
-      courseId: 101,
-      courseName: 'Finance & Accounting',
-      cmid: 5001,
-      name: 'Report 3',
-      opensAt: null,
-      dueAt: '2026-10-15T23:59:00+09:00',
-      midnightDue: false,
-      overdue: false,
-      closed: false,
-      notOpenYet: false,
-      url: 'https://moodle.example.edu/mod/assign/view.php?id=5001',
-      action: 'Add submission',
-      source: 'calendar',
-      evidence: null,
-      sourceUrl: null,
-      isNew: false,
-      submission: null,
-    },
-  ],
+  items: [dueItem({ action: 'Add submission' })],
   scope: { mode: 'mine', courseIds: [101], otherCount: 0 },
   sweep: { checked: 1, stale: 0, checkedAt: '2026-10-14T11:50:00+09:00' },
   truncated: false,

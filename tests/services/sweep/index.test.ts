@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InvalidInput, MoodleError, NotFound } from '../../../src/core/errors';
+import { withKey } from '../../../src/core/services/due-key';
 import type { CourseScope } from '../../../src/core/services/scope';
 import { collectSweepItems, getCourseUpdates, searchSnapshots } from '../../../src/core/services/sweep';
 import { buildSnapshot } from '../../../src/core/services/sweep/snapshot';
@@ -42,7 +43,7 @@ const sectionsFor = (id: number) => [
 ];
 
 function calendarItem(over: Partial<DueItem>): DueItem {
-  return {
+  return withKey({
     kind: 'assign',
     courseId: 101,
     courseName: 'Valuation',
@@ -61,8 +62,9 @@ function calendarItem(over: Partial<DueItem>): DueItem {
     sourceUrl: null,
     isNew: false,
     submission: null,
+    mark: null,
     ...over,
-  };
+  });
 }
 
 const announcements = {

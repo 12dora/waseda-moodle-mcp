@@ -133,8 +133,21 @@ export interface DueItem {
   evidence: string | null; // text items: snippet around the date (≤160 chars)
   sourceUrl: string | null; // text items: where the mention was found
   isNew: boolean; // first seen by the sweep within the last 72 h
+  /** Stable id (services/due-key.ts): `cm:<cmid>`, or `tx:<hash>` for text items and items without a cmid. */
+  key: string;
   /** The user's own progress, read live from Moodle; null when not checked (other kinds, or the check failed). */
   submission: DueSubmission | null;
+  /** The user's manual mark (services/due-marks.ts): 'done' counts as submitted, 'not_mine' hides the item. */
+  mark: DueMarkState | null;
+}
+
+/** A manual mark on a due item: done (handled outside Moodle's own tracking) or not the user's task. */
+export type DueMarkState = 'done' | 'not_mine';
+
+export interface DueMark {
+  key: string;
+  state: DueMarkState;
+  markedAt: number; // unix ms
 }
 
 /**
@@ -152,6 +165,10 @@ export interface DueSubmission {
   graded: boolean;
   /** Short facts for the AI / UI, e.g. "attempt 1 of 2", "submit button not pressed". */
   note: string | null;
+  /** Where a non-Moodle-status answer came from: the user's forum posts, or the user's own "done" mark. Absent = Moodle. */
+  via?: 'forum_posts' | 'manual';
+  /** Done after the deadline (forum posts: none at or before dueAt). */
+  late?: boolean;
 }
 
 export interface DueList {

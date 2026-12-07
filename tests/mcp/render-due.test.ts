@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_TEXT_CHARS } from '../../src/core/mcp/render/common';
 import { renderDueList } from '../../src/core/mcp/render/due';
+import { withKey } from '../../src/core/services/due-key';
 import type { DueItem, DueList, DueSubmission } from '../../src/core/types';
 
 const LIMIT = MAX_TEXT_CHARS + 200;
 
 function due(patch: Partial<DueItem>): DueItem {
-  return {
+  return withKey({
     kind: 'assign',
     courseId: 101,
     courseName: 'Strategic Marketing',
@@ -25,8 +26,9 @@ function due(patch: Partial<DueItem>): DueItem {
     sourceUrl: null,
     isNew: false,
     submission: null,
+    mark: null,
     ...patch,
-  };
+  });
 }
 
 const progress = (patch: Partial<DueSubmission>): DueSubmission => ({
@@ -51,6 +53,81 @@ function dueList(items: DueItem[], patch: Partial<DueList> = {}): DueList {
     ...patch,
   };
 }
+
+describe('forum posts, manual marks and item keys', () => {
+  const done = (patch: Partial<DueSubmission>) => progress({ status: 'submitted', ...patch });
+
+  it('shows a forum the user posted to like a submitted item, "(posted)", and "(posted, late)" when late', () => {
+    const t = renderDueList(
+      dueList([
+        due({
+          kind: 'forum',
+          name: 'Intro forum',
+          cmid: 61,
+          submission: done({ via: 'forum_posts', submittedAt: '2026-10-11T15:29:00+09:00' }),
+        }),
+        due({
+          kind: 'forum',
+          name: 'Late forum',
+          cmid: 62,
+          dueAt: '2026-10-10T23:59:00+09:00',
+          submission: done({ via: 'forum_posts', late: true, submittedAt: '2026-10-12T09:00:00+09:00' }),
+        }),
+      ]),
+    );
+    expect(t).toContain('- [forum] ~~Intro forum~~ ✓ submitted (posted) 2026-10-11 Sun 15:29 — Strategic Marketing');
+    expect(t).toContain('~~Late forum~~ ✓ submitted (posted, late) 2026-10-12 Mon 09:00');
+    expect(t).not.toContain('OVERDUE');
+    expect(t).toContain('Nothing outstanding between');
+  });
+
+  it('tags a forum checked without a post, and an item the user marked done', () => {
+    const t = renderDueList(
+      dueList([
+        due({ kind: 'forum', name: 'Open forum', cmid: 63, submission: progress({ via: 'forum_posts' }) }),
+        due({ name: 'Paper report', cmid: 64, mark: 'done', submission: done({ via: 'manual' }) }),
+      ]),
+    );
+    expect(t).toContain('Open forum — Strategic Marketing — due 2026-10-15 Thu 23:59 [no post yet] (cmid 63)');
+    expect(t).toContain('~~Paper report~~ ✓ submitted (marked done) — Strategic Marketing');
+  });
+
+  it('shows a key only where (cmid N) does not give it, and tags not-mine items listed with include_hidden', () => {
+    const text = due({ cmid: null, source: 'text', name: 'Mentioned', evidence: 'by 10/15' });
+    const t = renderDueList(dueList([due({ cmid: 65 }), due({ cmid: 66, mark: 'not_mine' }), text]));
+    expect(t).toContain('(cmid 65)\n');
+    expect(t).not.toContain('key cm:');
+    expect(t).toContain('(cmid 66) [marked not mine]\n');
+    expect(t).toContain(`verify key ${text.key}\n  evidence: «by 10/15»`);
+    expect(t).toContain('2 items between'); // the not-mine item is not outstanding
+  });
+
+  it('prints the tx: key of a text mention that carries a cmid (the key is not cm:<cmid> there)', () => {
+    const mention = due({ cmid: 7050, source: 'text', name: 'Week 4 reflection', evidence: 'due 10/15' });
+    const t = renderDueList(dueList([mention]));
+    expect(mention.key).toMatch(/^tx:/);
+    expect(t).toContain(`verify (cmid 7050) key ${mention.key}\n`);
+  });
+
+  it('names closed not-mine items apart in the closed footer, tagged and not counted', () => {
+    const gone = (name: string, cmid: number, over: Partial<DueItem> = {}) =>
+      due({ name, cmid, overdue: true, closed: true, ...over });
+    const t = renderDueList(dueList([gone('Expired quiz', 1), gone('Other class quiz', 2, { mark: 'not_mine' })]));
+    expect(t).toContain('1 closed item no longer accepted: Expired quiz (Strategic Marketing)');
+    expect(t).toContain('closed, [marked not mine]: Other class quiz (Strategic Marketing)');
+    const only = renderDueList(dueList([gone('Other class quiz', 2, { mark: 'not_mine' })]));
+    expect(only).not.toContain('closed item');
+    expect(only).toContain('closed, [marked not mine]: Other class quiz');
+  });
+
+  it('says how many not-mine items were left out', () => {
+    expect(renderDueList(dueList([due({})]), { hidden: 2 })).toContain(
+      '2 items marked not mine are hidden (include_hidden=true lists them).',
+    );
+    expect(renderDueList(dueList([due({})]), { hidden: 1 })).toContain('1 item marked not mine is hidden');
+    expect(renderDueList(dueList([due({})]), { hidden: 0 })).not.toContain('marked not mine');
+  });
+});
 
 describe('renderDueList', () => {
   const items = [
@@ -153,7 +230,7 @@ describe('renderDueList', () => {
       expect(lone).toContain('due 2026-10-15 Thu 23:59 (cmid 800)');
       expect(lone).not.toMatch(/✓ submitted 20/);
       const noCmid = renderDueList(dueList([submitted('Handed in', { submittedAt: null }, { cmid: null })]));
-      expect(noCmid).toContain('~~Handed in~~ ✓ submitted — Strategic Marketing — due 2026-10-15 Thu 23:59\n');
+      expect(noCmid).toMatch(/~~Handed in~~ ✓ submitted — Strategic Marketing — due 2026-10-15 Thu 23:59 key tx:\w+\n/);
       const late = renderDueList(
         dueList([submitted('Late', {}, { overdue: true, dueAt: '2026-10-10T13:00:00+09:00' })]),
       );

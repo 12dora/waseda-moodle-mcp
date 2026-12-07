@@ -68,14 +68,19 @@ const dueItem: DueItem = {
   evidence: null,
   sourceUrl: null,
   isNew: false,
+  key: 'cm:5001',
   submission: { status: 'draft', canContinue: true, submittedAt: null, graded: false, note: null },
+  mark: null,
 };
 
 const dueList: DueList = {
   generatedAt: AT,
   windowFrom: AT,
   windowTo: AT,
-  items: [dueItem, { ...dueItem, cmid: null, kind: 'other', dueAt: null, submission: null, source: 'text' }],
+  items: [
+    dueItem,
+    { ...dueItem, cmid: null, kind: 'other', dueAt: null, submission: null, source: 'text', key: 'tx:1k2j3h4g' },
+  ],
   scope: { mode: 'mine', courseIds: [101], otherCount: 1 },
   otherCourses: [dueItem],
   sweep: { checked: 1, stale: 0, checkedAt: AT },
@@ -446,7 +451,14 @@ const gradesCourse: GradesResult = {
 
 /** tool name -> payloads its output schema must accept. */
 export const OUTPUT_SAMPLES: Record<string, object[]> = {
-  get_due_items: [dueList, { ...dueList, items: [], otherCourses: [], truncated: true }],
+  get_due_items: [
+    { ...dueList, hidden: 0 },
+    { ...dueList, items: [], otherCourses: [], truncated: true, hidden: 2 },
+  ],
+  mark_due_item: [
+    { key: 'cm:5001', state: 'done' },
+    { key: 'tx:1k2j3h4g', state: null },
+  ],
   list_courses: [
     { courses: [course], mode: 'mine', scope: 'mine' },
     { courses: [], mode: 'auto', scope: 'all' },

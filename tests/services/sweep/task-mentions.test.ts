@@ -1,28 +1,31 @@
 import { describe, expect, it } from 'vitest';
+import { withKey } from '../../../src/core/services/due-key';
 import { attachTaskMentions } from '../../../src/core/services/sweep/task-mentions';
 import type { DueItem } from '../../../src/core/types';
 
-const item = (over: Partial<DueItem>): DueItem => ({
-  kind: 'assign',
-  courseId: 101,
-  courseName: 'Valuation',
-  cmid: 1,
-  name: 'Task',
-  opensAt: null,
-  dueAt: null,
-  midnightDue: false,
-  overdue: false,
-  closed: false,
-  notOpenYet: false,
-  url: '',
-  action: null,
-  source: 'activity',
-  evidence: null,
-  sourceUrl: null,
-  isNew: false,
-  submission: null,
-  ...over,
-});
+const item = (over: Partial<DueItem>): DueItem =>
+  withKey({
+    kind: 'assign',
+    courseId: 101,
+    courseName: 'Valuation',
+    cmid: 1,
+    name: 'Task',
+    opensAt: null,
+    dueAt: null,
+    midnightDue: false,
+    overdue: false,
+    closed: false,
+    notOpenYet: false,
+    url: '',
+    action: null,
+    source: 'activity',
+    evidence: null,
+    sourceUrl: null,
+    isNew: false,
+    submission: null,
+    mark: null,
+    ...over,
+  });
 const mention = (over: Partial<DueItem>) =>
   item({
     source: 'text',

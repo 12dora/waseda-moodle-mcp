@@ -5,8 +5,8 @@
  */
 
 import type { ServiceContext } from '../../core/context';
-import { hash53 } from '../../core/hash';
 import { getDueItems } from '../../core/services/due';
+import { dueIdentity } from '../../core/services/due-key';
 import { getTimetableDays } from '../../core/services/timetable';
 import { addDays } from '../../core/services/timetable/calendar';
 import { fmt, fmtDue, isoJst, toMs } from '../../core/time';
@@ -42,14 +42,10 @@ function uniqueUid(id: string, host: string, used: Set<string>): string {
 
 /**
  * `wmm-due-<cmid>@host`; items without a cmid (and text mentions, which share their module's) use a hash of what
- * identifies them. The due date is part of it, so same-named weekly events stay apart whatever the list order.
+ * identifies them (services/due-key.ts, the same identity as the item's key).
  */
 function dueUid(item: DueItem, host: string, used: Set<string>): string {
-  const base =
-    item.cmid !== null && item.source !== 'text'
-      ? String(item.cmid)
-      : hash53(`${item.courseId}|${item.name}|${item.dueAt}|${item.source}|${item.sourceUrl}`);
-  return uniqueUid(`wmm-due-${base}`, host, used);
+  return uniqueUid(`wmm-due-${dueIdentity(item)}`, host, used);
 }
 
 const submissionLabel = (item: DueItem): string | undefined =>
@@ -72,9 +68,13 @@ function dueDescription(item: DueItem, dueAt: string): string {
   return lines.join('\n');
 }
 
-/** An outstanding item with a deadline: submitted and closed ones are left out, drafts and attempts are flagged. */
+/**
+ * An outstanding item with a deadline: submitted (marked done or posted to, too), closed and "not mine" ones are left
+ * out, drafts and attempts are flagged.
+ */
 function dueEvent(item: DueItem, host: string, used: Set<string>): IcsEvent | null {
-  if (item.dueAt === null || item.closed || item.submission?.status === 'submitted') return null;
+  if (item.dueAt === null || item.closed || item.mark === 'not_mine') return null;
+  if (item.submission?.status === 'submitted') return null;
   const label = submissionLabel(item);
   const at = toMs(item.dueAt);
   return {

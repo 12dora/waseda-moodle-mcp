@@ -10,7 +10,7 @@ export interface DueCounts {
 }
 
 /**
- * done = submission.status 'submitted'; overdue = item.overdue (drafts past due count here);
+ * done = submission.status 'submitted' (also forum posted / marked done); overdue = item.overdue (drafts past due too);
  * draft = status draft | in-progress | reopened; todo = other open items;
  * null = closed and not submitted (not actionable, not listed).
  */
@@ -23,10 +23,11 @@ export function dueBucket(item: DueItem): DueBucket | null {
   return 'todo';
 }
 
+/** Items the user marked "not mine" are not counted (they are listed only for undoing the mark). */
 export function countDue(items: readonly DueItem[]): DueCounts {
   const counts: DueCounts = { overdue: 0, todo: 0, draft: 0, done: 0 };
   for (const item of items) {
-    const bucket = dueBucket(item);
+    const bucket = item.mark === 'not_mine' ? null : dueBucket(item);
     if (bucket) counts[bucket]++;
   }
   return counts;

@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { countDue, dueBucket } from '../../src/core/services/due-groups';
+import { withKey } from '../../src/core/services/due-key';
 import type { DueItem, DueSubmission } from '../../src/core/types';
 
 function item(patch: Partial<DueItem> = {}): DueItem {
-  return {
+  return withKey({
     kind: 'assign',
     courseId: 1,
     courseName: 'Course A',
@@ -22,8 +23,9 @@ function item(patch: Partial<DueItem> = {}): DueItem {
     sourceUrl: null,
     isNew: false,
     submission: null,
+    mark: null,
     ...patch,
-  };
+  });
 }
 
 const progress = (patch: Partial<DueSubmission>): DueSubmission => ({
@@ -77,5 +79,16 @@ describe('countDue', () => {
     ];
     expect(countDue(items)).toEqual({ overdue: 1, todo: 1, draft: 1, done: 1 });
     expect(countDue([])).toEqual({ overdue: 0, todo: 0, draft: 0, done: 0 });
+  });
+
+  it('leaves out items marked not mine; a forum posted to or an item marked done counts as done', () => {
+    const items = [
+      item({ cmid: 1, overdue: true, mark: 'not_mine' }),
+      item({ cmid: 2, mark: 'not_mine' }),
+      item({ cmid: 3, kind: 'forum', submission: progress({ status: 'submitted', via: 'forum_posts', late: true }) }),
+      item({ cmid: 4, mark: 'done', submission: progress({ status: 'submitted', via: 'manual' }) }),
+      item({ cmid: 5, kind: 'forum', overdue: true, submission: progress({ status: 'none', via: 'forum_posts' }) }),
+    ];
+    expect(countDue(items)).toEqual({ overdue: 1, todo: 0, draft: 0, done: 2 });
   });
 });

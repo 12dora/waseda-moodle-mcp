@@ -9,7 +9,7 @@ import type { ToolDef } from './define';
 const asSchema = (s: z.ZodType) => s as unknown as StandardSchemaWithJSON;
 
 /** Only plain, non-content values go to the audit log (never message text, file names or bytes). */
-const AUDIT_STRING_KEYS = new Set(['forum_type', 'scope', 'upload_id', 'action_id', 'course_id']);
+const AUDIT_STRING_KEYS = new Set(['forum_type', 'scope', 'upload_id', 'action_id', 'course_id', 'item_key', 'state']);
 
 function auditDetail(args: unknown): Record<string, unknown> {
   const out: Record<string, unknown> = {};

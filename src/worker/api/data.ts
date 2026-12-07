@@ -4,6 +4,7 @@ import { type Context, Hono } from 'hono';
 import { InvalidInput } from '../../core/errors';
 import { cancelAction, confirmAction, listActionRecords } from '../../core/services/actions';
 import { getDueItems } from '../../core/services/due';
+import { setDueMark } from '../../core/services/due-marks';
 import { resolveScope } from '../../core/services/scope';
 import { getCourseUpdates } from '../../core/services/sweep';
 import { getTimetable } from '../../core/services/timetable';
@@ -11,7 +12,7 @@ import { isoJst, nowMs } from '../../core/time';
 import type { ActionStatus } from '../../core/types';
 import type { AppEnv } from '../auth';
 import { cachedRoute, cacheKey } from './console-cache';
-import { consoleContext, intParam, MAX_COURSE_ID, oneOf, session, storeOf } from './shared';
+import { consoleContext, intParam, MAX_COURSE_ID, oneOf, readJson, session, storeOf } from './shared';
 
 const ACTION_STATUSES: readonly ActionStatus[] = [
   'pending',
@@ -83,6 +84,13 @@ export function dataRoutes(): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
 
   app.get('/api/due', session, dueRoute);
+
+  // a manual mark ({ key, state: 'done' | 'not_mine' | null }); the store drops the user's console copies with it
+  app.put('/api/due/marks', session, async (c) => {
+    const user = c.get('user');
+    const body = await readJson(c);
+    return c.json(await setDueMark({ store: storeOf(c.env), user }, { key: body.key, state: body.state }, 'console'));
+  });
 
   // every enrolled course with its kind / mine / suggested flags; Settings → This term's courses edits the scope
   app.get('/api/courses', session, (c) =>

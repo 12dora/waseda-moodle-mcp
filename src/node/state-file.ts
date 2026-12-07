@@ -6,6 +6,7 @@ import { dirname } from 'node:path';
 import type { ActionRow, UserRow } from '../core/context';
 import { normalizeScheduleOverrides } from '../core/services/schedule-overrides';
 import { DEFAULT_SETTINGS, type InferredSchedule, type UserSettings } from '../core/types';
+import type { StoredDueMark } from './due-marks-memory';
 
 export interface PersistedState {
   version: 1;
@@ -15,6 +16,8 @@ export interface PersistedState {
   /** Kept across restarts so a new session does not start cold: public syllabus rows and the user's inferred times. */
   syllabus?: Record<string, { json: string; fetchedAt: number }>;
   inferred?: Record<string, InferredSchedule>;
+  /** The user's manual due marks (absent in files written before them). */
+  dueMarks?: StoredDueMark[];
 }
 
 /**

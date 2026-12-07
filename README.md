@@ -205,6 +205,7 @@ not support console approval of writes or `create_upload_link`.
 | Tool | Purpose | Access |
 |---|---|---|
 | `get_due_items` | Assignments and deadlines grouped by day or by course (`group_by=course`); submitted items stay in their group struck through; includes submission state and sweep results | read |
+| `mark_due_item` | Mark a due item done or not yours, or clear the mark (server-side; does not change Moodle) | read scope |
 | `list_courses` | Enrolled courses (`scope`: `mine` or `all`) | read |
 | `get_course` | Sections and activities of one course | read |
 | `search_course_content` | Search activity, section and file names | read |

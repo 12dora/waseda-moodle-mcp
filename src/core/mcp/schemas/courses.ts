@@ -11,6 +11,8 @@ const dueItem = {
   overdue: z.boolean(),
   url: z.string(),
   submission: z.looseObject({ status: z.string(), canContinue: z.boolean() }).nullish(),
+  key: z.string(),
+  mark: z.string().nullish(),
 };
 
 export const dueItemsOut = z.looseObject({
@@ -22,7 +24,11 @@ export const dueItemsOut = z.looseObject({
   otherCourses: list(dueItem),
   sweep: z.looseObject({ checked: z.number(), stale: z.number(), checkedAt: z.string().nullable() }),
   truncated: z.boolean(),
+  /** Items marked "not mine" left out (0 with include_hidden). */
+  hidden: z.number(),
 });
+
+export const dueMarkOut = z.looseObject({ key: z.string(), state: z.string().nullable() });
 
 const course = {
   id: z.number(),

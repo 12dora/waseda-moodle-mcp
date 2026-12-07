@@ -2,6 +2,7 @@
 
 import { isMidnight, isoJst } from '../../time';
 import type { DueItem, DueKind } from '../../types';
+import { withKey } from '../due-key';
 import type { CourseRef } from './types';
 
 const NEW_WINDOW_MS = 72 * 3_600_000;
@@ -35,7 +36,7 @@ export interface SweepItemInput {
 export function buildSweepItem(i: SweepItemInput): DueItem {
   const opens = i.opensMs ?? null;
   const due = i.dueMs ?? null;
-  return {
+  return withKey({
     kind: i.kind,
     courseId: i.course.id,
     courseName: i.course.name,
@@ -54,5 +55,6 @@ export function buildSweepItem(i: SweepItemInput): DueItem {
     sourceUrl: i.text?.sourceUrl ?? null,
     isNew: i.firstSeen !== undefined && i.now - i.firstSeen <= NEW_WINDOW_MS,
     submission: null,
-  };
+    mark: null,
+  });
 }

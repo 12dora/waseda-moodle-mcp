@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MoodleError } from '../../src/core/errors';
+import { withKey } from '../../src/core/services/due-key';
 import { attachSubmissions } from '../../src/core/services/submission';
 import type { DueItem } from '../../src/core/types';
 import draft from '../fixtures/submission/questionnaire-draft.json';
@@ -11,7 +12,7 @@ const BATCH = 'tool_mobile_call_external_functions';
 const FINISHED_AT = 1791947460; // 2026-10-14 12:11 JST
 
 function item(patch: Partial<DueItem>): DueItem {
-  return {
+  return withKey({
     kind: 'assign',
     courseId: 101,
     courseName: 'Strategic Marketing',
@@ -30,8 +31,9 @@ function item(patch: Partial<DueItem>): DueItem {
     sourceUrl: null,
     isNew: false,
     submission: null,
+    mark: null,
     ...patch,
-  };
+  });
 }
 
 type Handler = (args: Record<string, unknown>) => unknown;

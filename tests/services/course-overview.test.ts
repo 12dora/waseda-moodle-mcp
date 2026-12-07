@@ -3,6 +3,7 @@ import { MoodleBusy, MoodleError, NeedsReconnect, NotFound } from '../../src/cor
 import { getCourseOverview, getSyllabusSummary } from '../../src/core/services/course-overview';
 import { getDueItems } from '../../src/core/services/due';
 import { countDue } from '../../src/core/services/due-groups';
+import { withKey } from '../../src/core/services/due-key';
 import type { CourseSnapshot } from '../../src/core/services/sweep/snapshot';
 import { DETAIL_URL, type SyllabusInfo, syllabusPKey } from '../../src/core/services/syllabus';
 import { parseSyllabusPage } from '../../src/core/services/syllabus-page';
@@ -45,7 +46,7 @@ const raw = (id: number, idnumber: string, name: string) => ({
 });
 
 function due(over: Partial<DueItem>): DueItem {
-  return {
+  return withKey({
     kind: 'assign',
     courseId: 1,
     courseName: 'Valuation',
@@ -64,8 +65,9 @@ function due(over: Partial<DueItem>): DueItem {
     sourceUrl: null,
     isNew: false,
     submission: null,
+    mark: null,
     ...over,
-  };
+  });
 }
 
 const sub = (status: NonNullable<DueItem['submission']>['status']): DueItem['submission'] => ({
@@ -291,6 +293,24 @@ describe('getCourseOverview', () => {
     expect(r.courses[0]?.updates[0]?.change).toBe('new');
     expect(r.courses[0]?.updates.some((u) => u.cmid === 99)).toBe(false);
     expect(t.state.snapshotWrites).toEqual([]);
+  });
+
+  it('lists items marked not mine (the console can undo the mark) but leaves them out of the counts', async () => {
+    const { t } = setup([1]);
+    seedTerm(t, ID1, termInfo());
+    const items = [
+      due({ name: 'mine', overdue: true }),
+      due({ name: 'not mine', cmid: 2, overdue: true, mark: 'not_mine' }),
+      due({ name: 'marked done', cmid: 3, mark: 'done', submission: sub('submitted') }),
+    ];
+    vi.mocked(getDueItems).mockResolvedValue({ items } as never);
+    const r = await getCourseOverview(t.ctx);
+    expect(r.courses[0]?.items.map((i) => [i.name, i.mark])).toEqual([
+      ['mine', null],
+      ['not mine', 'not_mine'],
+      ['marked done', 'done'],
+    ]);
+    expect(r.courses[0]?.counts).toEqual({ overdue: 1, todo: 0, draft: 0, done: 1 });
   });
 
   it('omits enrolled courses outside the selection', async () => {

@@ -2,9 +2,10 @@ import * as z from 'zod';
 import { getActivity } from '../../services/activity';
 import { getCourseOutline, listCourses, searchCourseContent } from '../../services/courses';
 import { getDueItems } from '../../services/due';
+import { isNotMine } from '../../services/due-marks';
 import { getGrades } from '../../services/grades';
 import { resolveScope } from '../../services/scope';
-import type { DueKind } from '../../types';
+import type { DueItem, DueKind, DueList } from '../../types';
 import { renderActivity } from '../render/activity';
 import { renderCourses, renderOutline, renderSearch } from '../render/courses';
 import { renderDueList } from '../render/due';
@@ -20,6 +21,12 @@ import {
 } from '../schemas/courses';
 import { defineTool, id, limit, READ_HINTS } from './define';
 
+/** Items the user marked "not mine" are left out of the list (their count is noted). */
+function withoutNotMine(list: DueList): DueList {
+  const keep = (i: DueItem) => !isNotMine(i);
+  return { ...list, items: list.items.filter(keep), otherCourses: list.otherCourses.filter(keep) };
+}
+
 const DUE_KINDS: [DueKind, ...DueKind[]] = ['assign', 'quiz', 'questionnaire', 'forum', 'lesson', 'workshop', 'other'];
 
 const getDueItemsTool = defineTool({
@@ -29,8 +36,9 @@ const getDueItemsTool = defineTool({
     "Lists the user's assignments and deadlines from the Moodle calendar and from course pages (activities with no Moodle deadline, and dates written in course text, marked verify). " +
     'Grouped by date (Overdue / Today / Tomorrow / Next 7 days / Later) or by course when group_by=course. ' +
     'Submitted items stay in their group struck through (~~name~~ ✓ submitted); drafts, unfinished attempts and reopened work are tagged as not submitted. ' +
-    'Use this first for what is due, what to work on, or missed work. Times are JST; a deadline at 00:00 is the previous day 24:00. Lines include the cmid for get_activity. ' +
-    'Pass kinds to list only some types; include_submitted=false hides handed-in items.',
+    'Forums count as submitted once the user has posted in them (posted late = after the deadline); items the user marked done count as submitted too. ' +
+    'Use this first for what is due, what to work on, or missed work. Times are JST; a deadline at 00:00 is the previous day 24:00. Lines include the cmid for get_activity. Item key for mark_due_item: the key printed at the end of the line when shown (tx:…), otherwise cm:<cmid>. ' +
+    'Pass kinds to list only some types; include_submitted=false hides handed-in items; items marked "not mine" are hidden unless include_hidden.',
   annotations: READ_HINTS,
   input: z.object({
     days_ahead: z
@@ -59,6 +67,10 @@ const getDueItemsTool = defineTool({
         'Include items already handed in, struck through in their date or course group. Default true; false hides them.',
       )
       .optional(),
+    include_hidden: z
+      .boolean()
+      .describe('Also list items the user marked "not mine" (tagged). Default false.')
+      .optional(),
     group_by: z
       .enum(['date', 'course'])
       .describe(
@@ -76,9 +88,11 @@ const getDueItemsTool = defineTool({
       kinds: a.kinds,
       includeSubmitted: a.include_submitted,
     });
-    const view = { stdio: ctx.mode === 'stdio', kinds: a.kinds, includeSubmitted: a.include_submitted };
+    const list = a.include_hidden ? r : withoutNotMine(r);
+    const hidden = r.items.length + r.otherCourses.length - list.items.length - list.otherCourses.length;
+    const view = { stdio: ctx.mode === 'stdio', kinds: a.kinds, includeSubmitted: a.include_submitted, hidden };
     const render = a.group_by === 'course' ? renderDueByCourse : renderDueList;
-    return { text: render(r, view), data: r };
+    return { text: render(list, view), data: { ...list, hidden } };
   },
 });
 

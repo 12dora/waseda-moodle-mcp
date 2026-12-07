@@ -249,6 +249,13 @@ export function createMemoryStoreForTests(): MemoryStore {
       return new Map();
     },
     async putInferredSchedules() {},
+    async listDueMarks() {
+      return [];
+    },
+    async putDueMark() {},
+    async deleteDueMark() {
+      return false;
+    },
     async getCalendarFeed() {
       return null;
     },

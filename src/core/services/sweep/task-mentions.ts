@@ -1,6 +1,7 @@
 /** A date written in a task module's own text belongs to that module, never to a separate "mentioned" item. */
 
 import type { DueItem } from '../../types';
+import { withKey } from '../due-key';
 
 export interface TaskMentionInput {
   /** Text items found in the course text and announcements. */
@@ -22,14 +23,14 @@ export interface TaskMentionResult {
 
 /** The listed item takes the mentioned date; its source stays, the evidence says where the date came from. */
 function withMention(item: DueItem, mention: DueItem): DueItem {
-  return {
+  return withKey({
     ...item,
     dueAt: mention.dueAt,
     midnightDue: mention.midnightDue,
     overdue: mention.overdue,
     evidence: mention.evidence,
     sourceUrl: mention.sourceUrl,
-  };
+  });
 }
 
 function indexByCmid(items: readonly DueItem[]): Map<number, number> {

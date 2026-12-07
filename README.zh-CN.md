@@ -189,6 +189,7 @@ Cookie 的复制方法见[快速开始](#快速开始)。本地服务器运行�
 | 工具 | 用途 | 权限 |
 |---|---|---|
 | `get_due_items` | 按天或按课程（`group_by=course`）分组的作业与截止；已提交项留在原分组并显示删除线；包含提交状态和扫描结果 | read |
+| `mark_due_item` | 将截止项标记为“已完成”或“不是我的”，或清除标记（服务器端，不修改 Moodle） | read scope |
 | `list_courses` | 已选课程（`scope`：`mine` 或 `all`） | read |
 | `get_course` | 单门课程的章节和活动 | read |
 | `search_course_content` | 搜索活动、章节和文件名 | read |

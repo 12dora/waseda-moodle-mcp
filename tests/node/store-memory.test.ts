@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ActionRow, CredentialRow, UserRow } from '../../src/core/context';
+import { MAX_DUE_MARKS } from '../../src/core/services/due-marks';
 import { DEFAULT_SETTINGS, type InferredSchedule } from '../../src/core/types';
 import { MemoryStore } from '../../src/node/store-memory';
 
@@ -362,6 +363,32 @@ describe('MemoryStore inferred schedules', () => {
     mine.get(7)?.slots.pop();
     expect((await s.getInferredSchedules(1)).get(7)?.slots).toHaveLength(1);
     expect((await s.getInferredSchedules(2)).get(7)?.checkedAt).toBe(2);
+  });
+});
+
+describe('MemoryStore due marks', () => {
+  it('are kept per user and key, capped at the newest marks, dropped with the user and persisted', async () => {
+    const path = join(dir, 'marks.json');
+    const a = new MemoryStore({ persistPath: path });
+    const u = await a.upsertUser({ moodleUserId: 1001, fullname: 'Taro', lang: 'en' });
+    await a.putDueMark(u.id, { key: 'cm:5001', state: 'done', markedAt: 1 });
+    await a.putDueMark(u.id, { key: 'cm:5001', state: 'not_mine', markedAt: 2 });
+    await a.putDueMark(u.id, { key: 'tx:1k2j3h', state: 'done', markedAt: 3 });
+    await a.putDueMark(2, { key: 'cm:5001', state: 'done', markedAt: 4 });
+    expect(await a.deleteDueMark(u.id, 'tx:1k2j3h')).toBe(true);
+    expect(await a.deleteDueMark(u.id, 'tx:1k2j3h')).toBe(false);
+    await a.flush();
+    const b = new MemoryStore({ persistPath: path });
+    expect(await b.listDueMarks(u.id)).toEqual([{ key: 'cm:5001', state: 'not_mine', markedAt: 2 }]);
+    await b.deleteUser(u.id);
+    expect(await b.listDueMarks(u.id)).toEqual([]);
+    expect(await b.listDueMarks(2)).toHaveLength(1);
+
+    const c = new MemoryStore();
+    for (let i = 1; i <= MAX_DUE_MARKS + 1; i++) await c.putDueMark(3, { key: `cm:${i}`, state: 'done', markedAt: i });
+    const kept = (await c.listDueMarks(3)).map((m) => m.key);
+    expect(kept).toHaveLength(MAX_DUE_MARKS);
+    expect(kept).not.toContain('cm:1');
   });
 });
 

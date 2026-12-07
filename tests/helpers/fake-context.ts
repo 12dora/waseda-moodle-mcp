@@ -19,7 +19,7 @@ import type {
 } from '../../src/core/context';
 import { MoodleError } from '../../src/core/errors';
 import { blocksClaim, SUPERSEDED_RESULT, supersedableIds } from '../../src/core/services/actions/target';
-import type { InferredSchedule, Scope, UserSettings } from '../../src/core/types';
+import type { DueMark, InferredSchedule, Scope, UserSettings } from '../../src/core/types';
 import { ACTION_STATUS_FROM, DEFAULT_SETTINGS } from '../../src/core/types';
 
 // ------------------------------------------------------------------ fake Moodle
@@ -106,6 +106,7 @@ interface FakeStoreState {
   syllabusCache: Map<string, { json: string; fetchedAt: number }>;
   sweptAt: Map<number, number>;
   inferredSchedules: Map<string, InferredSchedule>; // `${userId}:${courseId}`
+  dueMarks: Map<string, DueMark & { userId: number }>; // `${userId}:${key}`
 }
 
 interface FakeStore {
@@ -124,6 +125,7 @@ function makeFakeStore(): FakeStore {
     syllabusCache: new Map(),
     sweptAt: new Map(),
     inferredSchedules: new Map(),
+    dueMarks: new Map(),
   };
 
   const impl: Partial<Store> = {
@@ -163,6 +165,13 @@ function makeFakeStore(): FakeStore {
     putInferredSchedules: async (userId, schedules) => {
       for (const [courseId, s] of schedules) state.inferredSchedules.set(`${userId}:${courseId}`, s);
     },
+
+    listDueMarks: async (userId) =>
+      [...state.dueMarks.values()]
+        .filter((m) => m.userId === userId)
+        .map(({ key, state: s, markedAt }) => ({ key, state: s, markedAt })),
+    putDueMark: async (userId, mark) => void state.dueMarks.set(`${userId}:${mark.key}`, { ...mark, userId }),
+    deleteDueMark: async (userId, key) => state.dueMarks.delete(`${userId}:${key}`),
 
     getCourseSnapshots: async (userId) => [...state.courseSnapshots.values()].filter((r) => r.userId === userId),
     putCourseSnapshot: async (row) => {

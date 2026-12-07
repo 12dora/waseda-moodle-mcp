@@ -26,7 +26,9 @@ const undated = (n: number): DueItem => ({
   evidence: null,
   sourceUrl: null,
   isNew: false,
+  key: `cm:${100 + n}`,
   submission: null,
+  mark: null,
 });
 
 const list: DueList = {
@@ -97,13 +99,32 @@ describe('get_due_items tool', () => {
     expect(out.text).toContain('(course_id 101) — overdue 0 · to do 8 · draft 0 · submitted 0');
     expect(out.text).toContain('## Strategic Marketing');
     expect(out.text).not.toContain('## No deadline');
-    expect(out.data).toBe(list);
+    expect(out.data).toEqual({ ...list, hidden: 0 });
   });
 
   it('echoes the filters in the text and returns the service list as structuredContent', async () => {
     const out = await run('worker', { kinds: ['other'], include_submitted: false });
     expect(out.text).toContain('Filtered: only kinds: other; submitted items hidden.');
-    expect(out.data).toBe(list);
+    expect(out.data).toEqual({ ...list, hidden: 0 });
+  });
+
+  it('hides items marked not mine unless include_hidden (noting how many); items keep key and mark', async () => {
+    const notMine = { ...undated(20), dueAt: '2026-10-15T23:59:00+09:00', mark: 'not_mine' as const };
+    const other = { ...undated(21), courseId: 300, mark: 'not_mine' as const };
+    vi.mocked(getDueItems).mockResolvedValue({ ...list, items: [...list.items, notMine], otherCourses: [other] });
+    expect(tool?.input.safeParse({ include_hidden: true }).success).toBe(true);
+
+    const hidden = await run('worker', {});
+    expect(hidden.text).toContain('2 items marked not mine are hidden (include_hidden=true lists them).');
+    expect(hidden.text).not.toContain('Undated 20');
+    expect(hidden.data).toMatchObject({ hidden: 2, items: list.items, otherCourses: [] });
+
+    const shown = await run('worker', { include_hidden: true });
+    expect(shown.text).not.toContain('marked not mine are hidden');
+    expect(shown.text).toContain('due 2026-10-15 Thu 23:59 (cmid 120) [marked not mine]');
+    const data = shown.data as DueList & { hidden: number };
+    expect(data.hidden).toBe(0);
+    expect(data.items.at(-1)).toMatchObject({ key: 'cm:120', mark: 'not_mine' });
   });
 
   it('words the undated overflow by mode: console pointer hosted, none in stdio', async () => {

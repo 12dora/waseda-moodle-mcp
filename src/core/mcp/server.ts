@@ -1,5 +1,5 @@
 /**
- * MCP surface: 37 tools + 4 mail tools when connected, 3 prompts and 2 resource templates over the service layer.
+ * MCP surface: 38 tools + 4 mail tools when connected, 3 prompts and 2 resource templates over the service layer.
  * One McpServer per request (Worker) or per connection (stdio); tool definitions live in ./tools.
  */
 
@@ -12,6 +12,7 @@ import { courseTools } from './tools/courses';
 import type { ToolDef } from './tools/define';
 import { discoverTools } from './tools/discover';
 import { downloadCourseFilesTool } from './tools/downloads';
+import { dueMarkTools } from './tools/due-marks';
 import { createUploadLinkTool, getFileTool } from './tools/files';
 import { mailReadTools } from './tools/mail';
 import { mailWriteTools } from './tools/mail-write';
@@ -43,7 +44,7 @@ function access(ctx: ServiceContext) {
 function toolsFor({ canRead, canWrite, stdio, mail }: ReturnType<typeof access>): ToolDef[] {
   const tools: ToolDef[] = [];
   if (canRead) {
-    tools.push(...courseTools, ...myCoursesTools, ...timetableTools, ...scheduleTools);
+    tools.push(...courseTools, ...dueMarkTools, ...myCoursesTools, ...timetableTools, ...scheduleTools);
     tools.push(...syllabusTools, ...quizReviewTools);
     tools.push(getFileTool(stdio), ...socialTools, ...searchTools);
     tools.push(downloadCourseFilesTool(stdio), ...discoverTools, ...calendarReadTools);
