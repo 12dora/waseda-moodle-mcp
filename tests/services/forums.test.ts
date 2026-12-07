@@ -187,7 +187,8 @@ describe('listDiscussions', () => {
       page: 0,
       perpage: 10, // several forums are read together: at most 10 each
     });
-    expect(vi.mocked(listAllCourses)).toHaveBeenCalledWith(ctx);
+    // the selected course is named even when the stored course list does not hold it yet
+    expect(vi.mocked(listAllCourses)).toHaveBeenCalledWith(ctx, [9001]);
   });
 
   it('treats a missing hsuforum module as "no forums"', async () => {

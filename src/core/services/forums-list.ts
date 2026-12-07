@@ -5,15 +5,18 @@ import { InvalidInput, MoodleError, NotFound } from '../errors';
 import { nowSec, toMs } from '../time';
 import type { DiscussionList, DiscussionSummary, ForumListEntry, TruncatedForum } from '../types';
 import { listCourses } from './courses';
+import { NO_FORUM_LIST_CACHE, openForumListCache } from './forum-lists';
 import {
   type ForumRef,
   type ForumType,
-  fetchDiscussions,
   fetchForums,
   fetchForumsOfTypes,
+  fetchRawDiscussions,
   forumReadCap,
   MAX_FORUMS_PER_CALL,
+  mapDiscussion,
   nonEmptyForums,
+  type RawDiscussion,
   readEach,
 } from './forums';
 import { callsLeft, clampInt, courseNameMap, getCourseModule } from './shared';
@@ -59,9 +62,14 @@ async function selectByCmid(
   wanted: number,
   courseId?: number,
 ): Promise<ForumSelection> {
-  const [where, names] = await Promise.all([locateForum(api, wanted, courseId), courseNameMap(ctx)]);
+  const where = await locateForum(api, wanted, courseId);
   const hint = { cmid: wanted };
-  const refs = (await fetchForumsOfTypes(api, where.types, [where.course], hint)).filter((r) => r.cmid === wanted);
+  // the course id is passed, so a course enrolled after the stored list was taken still gets its name
+  const [forums, names] = await Promise.all([
+    fetchForumsOfTypes(api, where.types, [where.course], hint),
+    courseNameMap(ctx, [where.course]),
+  ]);
+  const refs = forums.filter((r) => r.cmid === wanted);
   if (refs.length === 0) throw new NotFound(`Forum ${wanted} was not found in this course.`);
   return { refs, names, skipped: 0 };
 }
@@ -192,7 +200,7 @@ export async function forumsInScope(api: MoodleApi, courseIds: number[], opts: S
 }
 
 async function selectByCourse(ctx: ServiceContext, api: MoodleApi, courseId: number): Promise<ForumSelection> {
-  const [scope, names] = await Promise.all([forumsInScope(api, [courseId]), courseNameMap(ctx)]);
+  const [scope, names] = await Promise.all([forumsInScope(api, [courseId]), courseNameMap(ctx, [courseId])]);
   return { refs: scope.refs.sort(byRecentActivity), names, skipped: scope.skipped };
 }
 
@@ -234,7 +242,13 @@ function toListEntry(ref: ForumRef, courseName: string): ForumListEntry {
 
 const forumKey = (f: { forumType: string; forumId: number }) => `${f.forumType}:${f.forumId}`;
 
+function toFetch(selection: ForumSelection, ref: ForumRef, raw: RawDiscussion[]): ForumFetch {
+  const name = selection.names.get(ref.courseId) ?? `Course ${ref.courseId}`;
+  return { ref, discussions: raw.map((d) => mapDiscussion(d, ref, name)) };
+}
+
 async function readForums(
+  ctx: ServiceContext,
   api: MoodleApi,
   selection: ForumSelection,
   opts: { limit: number; page: number; single: boolean },
@@ -242,13 +256,30 @@ async function readForums(
   const page = opts.single ? opts.page : 0;
   const many = !opts.single && nonEmptyForums(selection.refs).length > 1;
   const perForum = many ? Math.min(opts.limit, PER_FORUM_WHEN_MANY) : opts.limit;
+  const want = { limit: perForum, page };
+  // The forums this call lists (the overall cap), in order. Stored lists (forum-lists.ts) answer a forum without a
+  // Moodle request, so only the forums read live count against the request budget (forumReadCap).
+  // One forum asked for by cmid was located through its view page just now: that page already is the live list.
+  const nonEmpty = nonEmptyForums(selection.refs);
+  const candidates = nonEmpty.slice(0, MAX_FORUMS_PER_CALL);
+  const cache = opts.single ? NO_FORUM_LIST_CACHE : await openForumListCache(ctx, api, candidates);
+  const asFetch = (ref: ForumRef, raw: RawDiscussion[]) => toFetch(selection, ref, raw);
+  const stored: ForumFetch[] = [];
+  const toRead: ForumRef[] = [];
+  for (const ref of candidates) {
+    const raw = cache.lookup(ref, want);
+    if (raw === null) toRead.push(ref);
+    else stored.push(asFetch(ref, raw));
+  }
   const read = async (ref: ForumRef): Promise<ForumFetch[]> => {
-    const name = selection.names.get(ref.courseId) ?? `Course ${ref.courseId}`;
-    const discussions = await fetchDiscussions(api, ref, name, { limit: perForum, page });
-    return [{ ref, discussions }];
+    const raw = await fetchRawDiscussions(api, ref, want);
+    cache.note(ref, want, raw);
+    return [asFetch(ref, raw)];
   };
-  const { items: fetches, skipped } = await readEach(selection.refs, read, forumReadCap(api));
-  return { fetches, skipped, perForum, page };
+  const live = await readEach(toRead, read, forumReadCap(api));
+  cache.flush();
+  const fetches = [...stored, ...live.items].sort((a, b) => candidates.indexOf(a.ref) - candidates.indexOf(b.ref));
+  return { fetches, skipped: live.skipped + nonEmpty.length - candidates.length, perForum, page };
 }
 
 function remainingAfter(ref: ForumRef, page: number, perForum: number, nShown: number): number | null {
@@ -328,7 +359,8 @@ export async function listDiscussions(ctx: ServiceContext, opts: ListOptions = {
   const api = await ctx.moodle();
   const selection = await selectForums(ctx, api, opts);
   const single = opts.forumCmid != null;
-  const { fetches, skipped, perForum, page: fetchPage } = await readForums(api, selection, { limit, page, single });
+  const read = await readForums(ctx, api, selection, { limit, page, single });
+  const { fetches, skipped, perForum, page: fetchPage } = read;
   const cutoff = opts.sinceDays != null && opts.sinceDays > 0 ? (nowSec() - opts.sinceDays * 86400) * 1000 : 0;
   const recent = cutoff
     ? fetches.flatMap((f) => f.discussions).filter((d) => modifiedMs(d) >= cutoff)
