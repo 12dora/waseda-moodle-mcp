@@ -378,10 +378,14 @@ export async function getDiscussion(
   const api = await ctx.moodle();
   const { forumType, discussionId, forumCmid, postId } = opts;
   const { mapped, forumId, courseId: postCourseId } = await loadDiscussionPosts(api, forumType, discussionId);
-  await dropForumLists(ctx, forumCmid); // posts were marked read: stored lists would show the old unread counts
-  if (mapped.posts.length === 0) throw new NotFound(`Discussion ${discussionId} has no readable posts.`);
+  if (mapped.posts.length === 0) {
+    await dropForumLists(ctx, forumCmid);
+    throw new NotFound(`Discussion ${discussionId} has no readable posts.`);
+  }
 
   const { ref, course } = await discussionForum(ctx, api, { forumType, forumCmid, forumId, courseId: postCourseId });
+  // the posts were marked read: that forum's stored list would show old unread counts (all lists when it is unknown)
+  await dropForumLists(ctx, forumCmid ?? ref?.cmid ?? undefined);
   const summary = summaryFromPosts({ discussionId, forumType, mapped, ref, course, forumId: forumId ?? 0 });
   const posts = postsForId(mapped.posts, discussionId, postId);
   const canReply = postId != null ? (posts.at(-1)?.canReply ?? false) : mapped.canReply;

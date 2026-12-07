@@ -283,7 +283,7 @@ describe('list_discussions with stored lists (web channel)', () => {
 });
 
 describe('invalidation', () => {
-  it('get_discussion drops the stored list of its forum (all lists without forum_cmid)', async () => {
+  it('get_discussion drops the stored list of its forum; all lists when its forum cannot be told', async () => {
     const { api, lists, ctx, list } = setup();
     await list();
     await getDiscussion(ctx, { forumType: 'forum', discussionId: 701, forumCmid: 7002 });
@@ -294,6 +294,8 @@ describe('invalidation', () => {
     expect(forumIdsRead(api)).toEqual([8002]);
 
     await getDiscussion(ctx, { forumType: 'forum', discussionId: 701 });
+    // this fixture's posts do not lead back to a listed forum: every stored list goes
+    expect(lists.methods.dropForumLists).toHaveBeenLastCalledWith(ctx.user.id, undefined);
     expect(lists.rows.size).toBe(0);
   });
 
