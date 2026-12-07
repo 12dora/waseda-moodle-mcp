@@ -1,12 +1,14 @@
 /**
  * Forum deadlines on the web channel: a forum counts as done once the user has ANY post in it (a new discussion or a
  * reply), at any time; it is done late when none of them is at or before the deadline. Read from the user's posts page
- * filtered to the course (`/mod/forum/user.php`, discover/my-posts.ts; newest first, no read-state side effect): one
- * page per course answers all its forums. A second page is read only for a forum still unmatched while page 1 reaches
- * back less than LOOKBACK before its deadline (an older post is unlikely to be the answer to it), and only while the
- * status plan has pages to spare. A forum without a matching post on the pages read is `none` (known not posted),
- * unless the pages it needed were not all read (cutShort): then it stays unchecked (null). Only standard forums come
- * here (mod_hsuforum posts are not on this page; submission/index.ts leaves them out).
+ * (`/mod/forum/user.php`, discover/my-posts.ts; newest first, no read-state side effect) WITHOUT the course filter:
+ * filtered to a course, Moodle prints the post headings without their course/forum links, so no post could be matched
+ * to its forum (seen live 2026-12-07). One page answers the forums of every course, so the status planner
+ * (web-status.ts) gives all forum targets one read. A second page is read only for a forum still unmatched while page 1
+ * reaches back less than LOOKBACK before its deadline (an older post is unlikely to be the answer to it), and only
+ * while the status plan has pages to spare. A forum without a matching post on the pages read is `none` (known not
+ * posted), unless the pages it needed were not all read (cutShort): then it stays unchecked (null). Only standard
+ * forums come here (mod_hsuforum posts are not on this page; submission/index.ts leaves them out).
  */
 
 import type { MoodleApi } from '../../context';
@@ -37,9 +39,9 @@ interface PostsRead {
   more: boolean;
 }
 
-async function readPage(api: MoodleApi, courseId: number, page: number): Promise<PostsRead | null> {
+async function readPage(api: MoodleApi, page: number): Promise<PostsRead | null> {
   try {
-    const html = (await webSessionOf(api).page(myPostsPath(api, courseId, page, PER_PAGE))).html;
+    const html = (await webSessionOf(api).page(myPostsPath(api, undefined, page, PER_PAGE))).html;
     const parsed = parsePostsPage(html);
     return { posts: parsed.posts, more: parsed.linkedPages.includes(page + 1) };
   } catch {
@@ -87,23 +89,23 @@ const NOT_POSTED: DueSubmission = {
 };
 
 /**
- * The statuses of one course's forum entries (filled while planning: a later target joins the course's page). An
- * unreadable first page leaves them all unchecked (null).
+ * The statuses of the forum entries (filled while planning: later targets join the one posts read). An unreadable
+ * first page leaves them all unchecked (null).
  */
-export async function forumCourseStatus(
+export async function forumPostsStatus(
   api: MoodleApi,
-  page: { courseId: number; spare: SparePages },
+  spare: SparePages,
   entries: readonly ForumEntry[],
 ): Promise<Status[]> {
-  const first = await readPage(api, page.courseId, 0);
+  const first = await readPage(api, 0);
   if (!first) return entries.map(({ cmid }): Status => [cmid, null]);
   const posts = [...first.posts];
   const matched = new Set(posts.flatMap((p) => (p.forumCmid === null ? [] : [p.forumCmid])));
   const older = first.more ? entries.filter((e) => needsOlder(e, first, matched)) : [];
   let second: PostsRead | null = null;
-  if (older.length > 0 && page.spare.pages > 0) {
-    page.spare.pages--;
-    second = await readPage(api, page.courseId, 1);
+  if (older.length > 0 && spare.pages > 0) {
+    spare.pages--;
+    second = await readPage(api, 1);
     posts.push(...(second?.posts ?? []));
   }
   const olderCmids = new Set(older.map((e) => e.cmid));

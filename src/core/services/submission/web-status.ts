@@ -21,7 +21,7 @@ import { readOverview } from '../../moodle/web/parse/overview';
 import type { DueSubmission, IsoJst } from '../../types';
 import { webSessionOf } from '../activity/web';
 import { callBatch, mapLimit } from './batch';
-import { type ForumEntry, forumCourseStatus, type SparePages } from './forum-posts';
+import { type ForumEntry, forumPostsStatus, type SparePages } from './forum-posts';
 import { parseWebQuestionnaireIndex } from './questionnaire-web';
 import { parseQuizState, quizAccessRequest, quizAttemptsRequest } from './quiz';
 
@@ -161,23 +161,24 @@ async function questionnaireStatus(api: MoodleApi, cmid: number): Promise<Found>
 }
 
 /**
- * One listing's planning: its plan, the course overview pages and the forum posts pages planned so far (their entries,
- * by course), and the pages the plan leaves unused (set once planned).
+ * One listing's planning: its plan, the course overview pages planned so far (their entries, by course), the forum
+ * entries of the one posts page (all courses: see forum-posts.ts), and the pages the plan leaves unused (set once
+ * planned).
  */
 interface Planning {
   api: MoodleApi;
   plan: Plan;
   courses: Map<number, OverviewEntry[]>;
-  forums: Map<number, ForumEntry[]>;
+  /** null until a forum target planned the posts page. */
+  forums: ForumEntry[] | null;
   spare: SparePages;
 }
 
 /** Adds the target to a page already planned for its course; false when there is none. */
 function joinPlanned(p: Planning, t: WebTarget): boolean {
   if (t.kind === 'forum') {
-    const forums = p.forums.get(t.courseId);
-    forums?.push({ cmid: t.cmid, dueAt: t.dueAt });
-    return forums !== undefined;
+    p.forums?.push({ cmid: t.cmid, dueAt: t.dueAt });
+    return p.forums !== null;
   }
   const listed = p.plan.byCourse.has(t.kind) ? p.courses.get(t.courseId) : undefined;
   listed?.push({ cmid: t.cmid, kind: t.kind });
@@ -189,8 +190,8 @@ function ownJob(p: Planning, t: WebTarget): () => Promise<Found> {
   const { api } = p;
   if (t.kind === 'forum') {
     const entries: ForumEntry[] = [{ cmid: t.cmid, dueAt: t.dueAt }];
-    p.forums.set(t.courseId, entries);
-    return () => forumCourseStatus(api, { courseId: t.courseId, spare: p.spare }, entries);
+    p.forums = entries;
+    return () => forumPostsStatus(api, p.spare, entries);
   }
   if (p.plan.byCourse.has(t.kind)) {
     const entries: OverviewEntry[] = [{ cmid: t.cmid, kind: t.kind }];
@@ -206,7 +207,7 @@ function ownJob(p: Planning, t: WebTarget): () => Promise<Found> {
  * own). Entries are collected before any job runs, so a later target joins an earlier page.
  */
 function plan(api: MoodleApi, targets: readonly WebTarget[], mode: WebStatusMode): Array<() => Promise<Found>> {
-  const p: Planning = { api, plan: PLANS[mode], courses: new Map(), forums: new Map(), spare: { pages: 0 } };
+  const p: Planning = { api, plan: PLANS[mode], courses: new Map(), forums: null, spare: { pages: 0 } };
   let left = Math.min(p.plan.maxPages, Math.max(0, CLIENT_CALLS - api.callsMade - RESERVE));
   let quizPages = 0;
   const extraQuizzes: WebTarget[] = [];

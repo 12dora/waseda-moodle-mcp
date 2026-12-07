@@ -10,7 +10,7 @@ import { fixture, makeWebApi, type WebApiOptions } from './web-channel';
 
 // my-posts-ja.html: forum 7011 (course 99101) posts on 11-26 09:30 and 11-27 11:56, forum 7021 (course 99102) on 11-13;
 // it links pages 1 and 2. my-posts-last-ja.html: one post in forum 7021 on 10-01, no further page.
-const PAGE_0 = '/mod/forum/user.php?id=7001&course=99101&perpage=50';
+const PAGE_0 = '/mod/forum/user.php?id=7001&perpage=50';
 const PAGE_1 = `${PAGE_0}&page=1`;
 /** Page 2 with one post (10-01 10:00) in forum 7099 and no further page. */
 const PAGE_2_7099 = fixture('my-posts-last-ja.html').replaceAll('forum/view.php?id=7021', 'forum/view.php?id=7099');
@@ -56,6 +56,16 @@ function setup(opts: WebApiOptions) {
 const byCmid = (items: DueItem[]) => Object.fromEntries(items.map((i) => [i.cmid, i]));
 
 describe('forum deadlines on the web channel', () => {
+  it('reads the unfiltered posts page once for forums of several courses (a course filter drops the forum links)', async () => {
+    const { api, ctx } = setup({ pages: { [PAGE_0]: fixture('my-posts-ja.html') } });
+    const a = forum(7011, '2026-11-26T23:59:00+09:00');
+    const b = forum(7021, '2026-11-20T23:59:00+09:00', { courseId: 99102 });
+    const out = byCmid(await attachSubmissions(ctx, [a, b]));
+    expect(out[7011]?.submission).toMatchObject({ status: 'submitted', via: 'forum_posts' });
+    expect(out[7021]?.submission).toMatchObject({ status: 'submitted', via: 'forum_posts' });
+    expect(api.pageCalls).toEqual([`GET ${PAGE_0}`]);
+  });
+
   it('counts any post in the forum as done (earliest post time), on time or late, a page per course', async () => {
     const { api, ctx } = setup({ pages: { [PAGE_0]: fixture('my-posts-ja.html') } });
     const onTime = forum(7011, '2026-11-26T23:59:00+09:00');
