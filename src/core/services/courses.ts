@@ -6,8 +6,12 @@ import { decodeEntities, htmlToMarkdown } from '../html';
 import type { RawContentFile, RawDate, RawModule, RawSection } from '../moodle/raw-course';
 import { fromTs } from '../time';
 import type { Course, CourseOutline, FileRef, IsoJst, ModuleSummary, SearchHit, Section } from '../types';
+import { refreshCourseList } from './course-list';
+import { outlineDateStamps } from './outline-dates';
 import { fetchEnrolledCourses, mapCourse, resolveScope } from './scope';
+import { scopeIncluding } from './scope-refresh';
 import { searchSnapshots } from './sweep';
+import { storedOutline } from './sweep/stored';
 import { optionalPositiveInt, requirePositiveInt } from './validate';
 
 const CONTENTS_FN = 'core_course_get_contents';
@@ -35,35 +39,11 @@ function mapFileRefs(contents: RawContentFile[] | null | undefined): FileRef[] {
   return out;
 }
 
-/** Moodle `dataid` -> stable key; unknown ids stay verbatim. */
-const DATE_KEYS: Record<string, string> = {
-  duedate: 'due',
-  allowsubmissionsfromdate: 'opens',
-  cutoffdate: 'cutoff',
-  gradingduedate: 'gradingDue',
-  timeopen: 'opens',
-  timeclose: 'closes',
-};
-
-function dateKeyFromLabel(label: string): string | null {
-  const l = label.toLowerCase();
-  if (/cut-?off/.test(l)) return 'cutoff';
-  if (/due|期限|締切|締め切り/.test(l)) return 'due';
-  if (/clos|終了/.test(l)) return 'closes';
-  if (/open|開始/.test(l)) return 'opens';
-  return null;
-}
-
 export function mapDates(raw: RawDate[] | null | undefined): Record<string, IsoJst> {
   const out: Record<string, IsoJst> = {};
-  let i = 0;
-  for (const d of raw ?? []) {
-    i++;
-    const iso = fromTs(d.timestamp);
-    if (!iso) continue;
-    let key = d.dataid ? (DATE_KEYS[d.dataid] ?? d.dataid) : (dateKeyFromLabel(d.label ?? '') ?? `date${i}`);
-    if (key in out) key = `${key}${i}`;
-    out[key] = iso;
+  for (const [key, ts] of Object.entries(outlineDateStamps(raw))) {
+    const iso = fromTs(ts);
+    if (iso) out[key] = iso;
   }
   return out;
 }
@@ -106,7 +86,7 @@ function mapSection(s: RawSection, summaries: boolean): Section | null {
   };
 }
 
-/** `summaries: false` skips the HTML -> Markdown pass (snapshots do not keep summaries). */
+/** `summaries: false` skips the HTML -> Markdown pass (for callers that do not show section summaries). */
 export function mapSections(raw: RawSection[] | null | undefined, opts: { summaries?: boolean } = {}): Section[] {
   return (raw ?? []).flatMap((s) => mapSection(s, opts.summaries ?? true) ?? []);
 }
@@ -120,19 +100,31 @@ export async function listCourses(ctx: ServiceContext, opts: { scope?: 'mine' | 
 }
 
 /**
- * Every enrolled course incl. ones hidden on the Moodle dashboard (one call); for name lookups. `mine` follows the
- * confirmed selection only; `suggested` / `lastAccess` need resolveScope.
+ * Every enrolled course incl. ones hidden on the Moodle dashboard (the stored course list while fresh, else one call);
+ * for name lookups. `mine` follows the confirmed selection only; `suggested` / `lastAccess` need resolveScope.
+ * `need`: course ids the caller looks up; one missing from a stored copy reads the list live (once per request).
  */
-export async function listAllCourses(ctx: ServiceContext): Promise<Course[]> {
+export async function listAllCourses(ctx: ServiceContext, need: readonly number[] = []): Promise<Course[]> {
   const mineIds = ctx.user.settings.myCourseIds;
-  const courses = await fetchEnrolledCourses(await ctx.moodle());
+  const api = await ctx.moodle();
+  let courses = await fetchEnrolledCourses(ctx, api);
+  const listed = (id: number) => courses.some((c) => c.id === id);
+  if (!need.every(listed) && refreshCourseList(ctx)) courses = await fetchEnrolledCourses(ctx, api);
   return mineIds ? courses.map((c) => ({ ...c, mine: mineIds.includes(c.id) })) : courses;
 }
 
 /** Course from the full list; a minimal stand-in when Moodle does not list it. */
 async function lookupCourse(ctx: ServiceContext, api: MoodleApi, courseId: number): Promise<Course> {
-  const all = await listAllCourses(ctx);
+  const all = await listAllCourses(ctx, [courseId]);
   return all.find((c) => c.id === courseId) ?? mapCourse({ id: courseId, fullname: `Course ${courseId}` }, api.baseUrl);
+}
+
+/** Only section `sectionNumber` (all when undefined); NotFound when the course has no such section. */
+function onlySection(sections: Section[], sectionNumber: number | undefined): Section[] {
+  if (sectionNumber === undefined) return sections;
+  const out = sections.filter((s) => s.number === sectionNumber);
+  if (out.length === 0) throw new NotFound(`Section ${sectionNumber} was not found in this course.`);
+  return out;
 }
 
 async function loadOutline(
@@ -144,12 +136,7 @@ async function loadOutline(
   const params: Record<string, unknown> = { courseid: course.id };
   if (sectionNumber !== undefined) params.options = [{ name: 'sectionnumber', value: sectionNumber }];
   const raw = await api.call<RawSection[]>(CONTENTS_FN, params);
-  let sections = mapSections(Array.isArray(raw) ? raw : []);
-  if (sectionNumber !== undefined) {
-    sections = sections.filter((s) => s.number === sectionNumber);
-    if (sections.length === 0) throw new NotFound(`Section ${sectionNumber} was not found in this course.`);
-  }
-  return { course, sections };
+  return { course, sections: onlySection(mapSections(Array.isArray(raw) ? raw : []), sectionNumber) };
 }
 
 export async function getCourseOutline(
@@ -164,7 +151,10 @@ export async function getCourseOutline(
   }
   const api = await ctx.moodle();
   const course = await lookupCourse(ctx, api, courseId);
-  return loadOutline(api, course, { sectionNumber });
+  // the stored snapshot, kept current by its refresh rule; a miss reads the outline live
+  const stored = await storedOutline(ctx, course);
+  if (!stored) return loadOutline(api, course, { sectionNumber });
+  return { course, sections: onlySection(stored.sections, sectionNumber), asOf: stored.asOf };
 }
 
 // ------------------------------------------------------------------ search
@@ -177,5 +167,6 @@ export async function searchCourseContent(
   if (!query.trim()) throw new InvalidInput('The search query is empty.');
   const courseId = optionalPositiveInt(opts.courseId, 'course_id');
   const limit = Math.min(SEARCH_MAX_LIMIT, optionalPositiveInt(opts.limit, 'limit') ?? SEARCH_DEFAULT_LIMIT);
-  return searchSnapshots(ctx, await resolveScope(ctx), query, { courseId, limit });
+  const scope = await scopeIncluding(ctx, courseId === undefined ? [] : [courseId]);
+  return searchSnapshots(ctx, scope, query, { courseId, limit });
 }

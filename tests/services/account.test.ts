@@ -208,6 +208,28 @@ describe('launch signature and private token handling', () => {
   });
 });
 
+describe('course list copy (services/course-list.ts)', () => {
+  it('a connect drops the stored copy; a refresh drops it only when the token changed', async () => {
+    const { deps, store } = setup();
+    const dropped: number[] = [];
+    store.deleteCourseList = async (userId) => void dropped.push(userId);
+    const first = await connectFromLaunch(deps, { launch: TOKEN_A, via: 'paste' });
+    expect(dropped).toEqual([first.user.id]);
+    await refreshFromLaunch(deps, { launch: TOKEN_A }); // same token: nothing new to read
+    expect(dropped).toEqual([first.user.id]);
+    await refreshFromLaunch(deps, { launch: TOKEN_B });
+    expect(dropped).toEqual([first.user.id, first.user.id]);
+  });
+
+  it('a failing delete never fails the connect', async () => {
+    const { deps, store } = setup();
+    store.deleteCourseList = async () => {
+      throw new Error('d1 down');
+    };
+    await expect(connectFromLaunch(deps, { launch: TOKEN_A, via: 'paste' })).resolves.toMatchObject({ created: true });
+  });
+});
+
 describe('refreshFromLaunch', () => {
   it('never creates users', async () => {
     const { deps, store } = setup();

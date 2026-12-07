@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ServiceContext } from '../../src/core/context';
-import { InvalidInput, MoodleError } from '../../src/core/errors';
+import { BudgetExceeded, InvalidInput, MoodleError } from '../../src/core/errors';
 import { openConditions, pageConditions } from '../../src/core/services/discover/conditions';
 import { listIncomplete } from '../../src/core/services/discover/incomplete';
 import { resolveScope } from '../../src/core/services/scope';
@@ -160,6 +160,19 @@ describe('listIncomplete on the web channel', () => {
     const r = await listIncomplete(ctx);
     expect(r.courses.map((c) => c.courseId)).toEqual([99101]);
     expect(r.skippedCourses).toEqual([{ courseId: 99102, courseName: 'Example Course', reason: 'unreadable' }]);
+  });
+
+  it('skips a course whose read runs over the budget the plan underestimated (PA-4), keeping the others', async () => {
+    // e.g. a ws client that fell back to the web channel on its first call: the plan counted one request per course
+    const { ctx } = webContext({
+      contents: (id) => {
+        if (id === 99102) throw new BudgetExceeded();
+        return CONTENTS;
+      },
+    });
+    const r = await listIncomplete(ctx);
+    expect(r.courses.map((c) => c.courseId)).toEqual([99101]);
+    expect(r.skippedCourses).toEqual([{ courseId: 99102, courseName: 'Example Course', reason: 'budget' }]);
   });
 
   it('does not stop when the course page cannot be read: the activities just have no condition text', async () => {

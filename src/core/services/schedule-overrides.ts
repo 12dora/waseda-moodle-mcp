@@ -4,7 +4,7 @@ import type { ServiceContext } from '../context';
 import { InvalidInput } from '../errors';
 import { nowMs } from '../time';
 import type { ScheduleOverride } from '../types';
-import { resolveScope } from './scope';
+import { scopeIncluding } from './scope-refresh';
 
 type Overrides = Record<string, ScheduleOverride>;
 type Slot = ScheduleOverride['slots'][number];
@@ -90,7 +90,7 @@ export function normalizeScheduleOverrides(value: unknown): Overrides {
 
 async function requireEnrolled(ctx: ServiceContext, ids: number[]): Promise<void> {
   if (ids.length === 0) return;
-  const enrolled = new Set((await resolveScope(ctx)).courses.map((c) => c.id));
+  const enrolled = new Set((await scopeIncluding(ctx, ids)).courses.map((c) => c.id));
   const unknown = ids.filter((id) => !enrolled.has(id));
   if (unknown.length) throw new InvalidInput(`Not enrolled in course(s): ${unknown.join(', ')}.`);
 }

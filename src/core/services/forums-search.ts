@@ -7,6 +7,7 @@
 import type { MoodleApi, ServiceContext } from '../context';
 import { InvalidInput, MoodleUnavailable, NeedsReconnect, WmmError } from '../errors';
 import { decodeEntities, htmlToMarkdown } from '../html';
+import { settleChannel } from '../moodle/web/channel';
 import { type CourseResults, type SearchPost, searchCourses } from '../moodle/web/parse/forum-search';
 import type { WebSession } from '../moodle/web/types';
 import { fromTs, toMs } from '../time';
@@ -185,7 +186,7 @@ export async function scanDiscussions<T>(
   const courseIds = req.scope?.courseIds ?? (await scopeCourseIds(ctx, req.courseId));
   const [scope, names] = await Promise.all([
     forumsInScope(api, courseIds, { types: req.scope?.types, structures: req.scope?.structures }),
-    req.names ?? courseNameMap(ctx),
+    req.names ?? courseNameMap(ctx, courseIds),
   ]);
   const order = newsFirst(scope.refs, scope.likelyNews);
   const cap = forumReadCap(api);
@@ -337,15 +338,19 @@ async function webSearch(
 }
 
 /**
- * Moodle's search page where the web session serves this call, else the forum scan. The channel is read after the
- * course names, the first call (it settles a fresh client's channel).
+ * Moodle's search page where the web session serves this call, else the forum scan. The channel is read once it is
+ * settled (the course names may come from the stored course list without a call).
  */
 async function findDiscussions(
   ctx: ServiceContext,
   api: MoodleApi,
   req: { query: string; terms: string[]; courseId?: number; limit: number },
 ): Promise<Found> {
-  const [courseIds, names] = await Promise.all([scopeCourseIds(ctx, req.courseId), courseNameMap(ctx)]);
+  const [courseIds, names] = await Promise.all([
+    scopeCourseIds(ctx, req.courseId),
+    courseNameMap(ctx, req.courseId === undefined ? [] : [req.courseId]),
+  ]);
+  await settleChannel(api);
   const web = api.channel === 'web' ? api.web : undefined;
   if (web && courseIds.length > 0) return webSearch(ctx, api, { ...req, web, courseIds, names });
   return searchDiscussions(ctx, api, { terms: req.terms, courseIds, types: ['forum', 'hsuforum'], names });

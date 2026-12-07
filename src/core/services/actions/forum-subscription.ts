@@ -54,7 +54,7 @@ export async function prepareForumSubscription(
   const info = await readForumSettings(api, 'forum', cm.courseId, cm.instance);
   assertChoosable(info?.forceSubscribe ?? null);
   const forumName = info?.name || cm.name || `forum ${cmid}`;
-  const courseName = (await courseNameMap(ctx)).get(cm.courseId) ?? `course ${cm.courseId}`;
+  const courseName = (await courseNameMap(ctx, [cm.courseId])).get(cm.courseId) ?? `course ${cm.courseId}`;
   const payload: SubscriptionPayload = {
     forumId: cm.instance,
     forumName,

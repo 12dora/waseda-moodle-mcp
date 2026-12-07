@@ -10,7 +10,7 @@
 import type { ServiceContext } from '../context';
 import { NotFound } from '../errors';
 import { nowMs } from '../time';
-import { resolveScope } from './scope';
+import { scopeIncluding } from './scope-refresh';
 import { DETAIL_URL, seenIdnumber, syllabusPKey } from './syllabus';
 import { parseSyllabusPage, type SyllabusLang, type SyllabusPage } from './syllabus-page';
 import { requirePositiveInt } from './validate';
@@ -147,7 +147,7 @@ const FAILURE_STATUS = { none: 'no-page', failed: 'unavailable', off: 'disabled'
 
 export async function getSyllabusDetails(ctx: ServiceContext, courseId: number): Promise<SyllabusDetails> {
   const id = requirePositiveInt(courseId, 'course_id');
-  const course = (await resolveScope(ctx)).courses.find((c) => c.id === id);
+  const course = (await scopeIncluding(ctx, [id])).courses.find((c) => c.id === id);
   if (!course) throw new NotFound(`Course ${id} is not one of your enrolled courses.`);
   const lang: SyllabusLang = /^en/i.test(ctx.user.lang) ? 'en' : 'ja';
   const base = { courseId: id, courseName: course.name, requestedLang: lang, searchUrl: SEARCH_URL };

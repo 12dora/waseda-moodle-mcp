@@ -84,12 +84,12 @@ function toCalendarEvent(ev: Raw): CalendarEvent[] {
 
 /**
  * The courses whose events to ask for. The web emulation reads [] as every course of the user; the web service reads
- * [] as no course (user and site events only), so with course events on ws it gets the enrolled course ids (one call,
- * which also settles a fresh client's channel; the ids hold on either channel).
+ * [] as no course (user and site events only), so with course events on ws it gets the enrolled course ids (the stored
+ * course list while fresh, else one call, which also settles a fresh client's channel; the ids hold on either channel).
  */
-async function eventCourseIds(api: MoodleApi, include: boolean): Promise<number[]> {
+async function eventCourseIds(ctx: ServiceContext, api: MoodleApi, include: boolean): Promise<number[]> {
   if (!include || api.channel !== 'ws') return [];
-  return (await fetchEnrolledCourses(api)).map((c) => c.id);
+  return (await fetchEnrolledCourses(ctx, api)).map((c) => c.id);
 }
 
 /**
@@ -105,7 +105,7 @@ export async function listCalendarEvents(
   const from = nowSec();
   const to = from + days * DAY_SEC;
   const api = await ctx.moodle();
-  const courseids = await eventCourseIds(api, include);
+  const courseids = await eventCourseIds(ctx, api, include);
   const res = await api.call<unknown>('core_calendar_get_calendar_events', {
     events: { courseids },
     options: { userevents: 1, siteevents: include ? 1 : 0, timestart: from, timeend: to },

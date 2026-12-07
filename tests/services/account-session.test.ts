@@ -229,6 +229,20 @@ describe('refreshFromSession', () => {
   });
 });
 
+describe('course list copy (services/course-list.ts)', () => {
+  it('a session connect drops the stored copy; a refresh drops it only for a new session', async () => {
+    const { store, deps } = setup();
+    const dropped: number[] = [];
+    store.deleteCourseList = async (userId) => void dropped.push(userId);
+    const { user } = await connectFromSession(deps, { session: VALUE_A, via: 'paste' });
+    expect(dropped).toEqual([user.id]);
+    await refreshFromSession(deps, { session: COOKIE_A }); // same session: nothing new to read
+    expect(dropped).toEqual([user.id]);
+    await refreshFromSession(deps, { session: COOKIE_B });
+    expect(dropped).toEqual([user.id, user.id]);
+  });
+});
+
 describe('usable credentials', () => {
   const base = {
     userId: 1,

@@ -5,12 +5,12 @@
  */
 
 import type { MoodleApi, ServiceContext } from '../../context';
-import { InvalidInput, MoodleError } from '../../errors';
+import { BudgetExceeded, InvalidInput, MoodleError } from '../../errors';
 import { decodeEntities } from '../../html';
 import type { RawModule, RawSection } from '../../moodle/raw-course';
 import type { Course } from '../../types';
 import { mapCompleted } from '../courses';
-import { resolveScope } from '../scope';
+import { scopeIncluding } from '../scope-refresh';
 import { callsLeft } from '../shared';
 import { optionalPositiveInt } from '../validate';
 import { openConditions, pageConditions, type RawCondition } from './conditions';
@@ -105,11 +105,16 @@ async function readCourse(api: MoodleApi, course: Course, filter: Filter): Promi
   return { courseId: course.id, courseName: course.name, ...tally };
 }
 
-/** A course Moodle refuses or cannot show is skipped, not fatal; every other error (session, budget) stays. */
+/**
+ * A course Moodle refuses or cannot show is skipped, not fatal; so is one the request budget no longer covers (the plan
+ * can underestimate it: a ws client that falls back to the web channel on its first call pays two requests per course,
+ * and with a stored course list nothing settled the channel before planning). Other errors (session) stay.
+ */
 async function readOrSkip(api: MoodleApi, course: Course, filter: Filter): Promise<IncompleteCourse | SkippedCourse> {
   try {
     return await readCourse(api, course, filter);
   } catch (e) {
+    if (e instanceof BudgetExceeded) return { courseId: course.id, courseName: course.name, reason: 'budget' };
     if (!(e instanceof MoodleError)) throw e;
     return { courseId: course.id, courseName: course.name, reason: 'unreadable' };
   }
@@ -124,7 +129,8 @@ function planCourses(api: MoodleApi, courses: Course[]): { read: Course[]; skipp
 }
 
 async function selectCourses(ctx: ServiceContext, courseId: number | undefined): Promise<Course[]> {
-  const scope = await resolveScope(ctx);
+  // a course missing from a stored course list (enrolled since) reads the list live once
+  const scope = await scopeIncluding(ctx, courseId === undefined ? [] : [courseId]);
   if (courseId === undefined) return scope.courses.filter((c) => c.mine);
   const course = scope.courses.find((c) => c.id === courseId);
   if (!course) throw new InvalidInput(`Not enrolled in course ${courseId}.`);

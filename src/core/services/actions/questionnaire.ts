@@ -18,7 +18,7 @@ import type { MoodleApi, ServiceContext } from '../../context';
 import { InvalidInput, NeedsReconnect } from '../../errors';
 import type { ActionPreview, QuestionnaireDetail, QuestionnaireQuestion } from '../../types';
 import { loadQuestionnaireForm } from '../activity/questionnaire';
-import { type ActivityInfo, courseNameMap, getCourseModule } from '../shared';
+import { type ActivityInfo, courseNameIn, courseNameMap, getCourseModule } from '../shared';
 import { parseQuestionnaireIndex, parseQuestionnairePage, type QuestionnaireIndex } from '../submission/questionnaire';
 import { answerText, fieldKey } from '../submission/questionnaire-fields';
 import { webSender } from './questionnaire-web';
@@ -182,7 +182,7 @@ async function answerableForm(ctx: ServiceContext, api: MoodleApi, cmid: number,
   const [cm, names] = await Promise.all([getCourseModule(api, cmid), courseNameMap(ctx)]);
   if (cm.modname !== 'questionnaire') throw new InvalidInput('This activity is not a questionnaire.');
   const url = `${api.baseUrl}/mod/questionnaire/view.php?id=${cmid}`;
-  const courseName = names.get(cm.courseId) ?? `Course ${cm.courseId}`;
+  const courseName = await courseNameIn(ctx, names, cm.courseId);
   const info: ActivityInfo = { courseName, url, lang: ctx.user.lang };
   const { detail, form } = await loadQuestionnaireForm(api, cm, info);
   if (!form) {

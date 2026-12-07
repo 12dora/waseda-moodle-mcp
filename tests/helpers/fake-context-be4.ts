@@ -249,6 +249,12 @@ export function createMemoryStoreForTests(): MemoryStore {
       return new Map();
     },
     async putInferredSchedules() {},
+    // no stored course list: every request reads Moodle (services/course-list.ts falls back to the live read)
+    async getCourseList() {
+      return null;
+    },
+    async putCourseList() {},
+    async deleteCourseList() {},
     async listDueMarks() {
       return [];
     },

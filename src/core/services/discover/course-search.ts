@@ -58,7 +58,7 @@ export async function searchCourses(
   const api = await ctx.moodle();
   const [res, mine] = await Promise.all([
     api.call<RawSearch>(SEARCH_FN, { criterianame: 'search', criteriavalue: criteria, page, perpage: PER_PAGE }),
-    fetchEnrolledCourses(api),
+    fetchEnrolledCourses(ctx, api),
   ]);
   const enrolled = new Set(mine.map((c) => c.id));
   const courses = (res?.courses ?? []).flatMap((c) => toFound(c, api.baseUrl, enrolled));

@@ -11,6 +11,7 @@ import { type LaunchToken, MOODLE_URL, parseLaunch } from '../moodle/launch';
 import { identifySession, normalizeSessionCookie } from '../moodle/web/identify';
 import { isoJst, nowMs } from '../time';
 import { type CredentialInfo, DEFAULT_SETTINGS, type SignInVia, type UserInfo } from '../types';
+import { forgetCourseList } from './course-list';
 
 /** What writing a credential needs (connect, extension refresh, automatic renewal). */
 export interface CredentialDeps {
@@ -257,6 +258,7 @@ export async function connectFromSession(
   const { user, created } = await register(deps, who);
   const changed = await storeSession(deps, user.id, who, { via: input.via, silent: false });
   await storeExtraToken(deps, user, input);
+  await forgetCourseList(deps, user.id); // a (re)connect reads the course list live again
   await auditConnect(deps, user.id, input.via, { created, channel: 'web', changed });
   return { user, created, changed };
 }
@@ -268,6 +270,7 @@ export async function connectFromLaunch(
   const who = await identifyLaunch(deps, input.launch, input.passport);
   const { user, created } = await register(deps, who);
   const changed = await storeCredential(deps, user.id, who.parsed, { via: input.via, silent: false });
+  await forgetCourseList(deps, user.id);
   await auditConnect(deps, user.id, input.via, { created, channel: 'ws', changed });
   return { user, created, changed };
 }
@@ -300,6 +303,7 @@ export async function refreshFromSession(
   await input.admit?.(user);
   const changed = await storeSession(deps, user.id, who, { via: 'extension', silent: true });
   await storeExtraToken(deps, user, { ...input, via: 'extension' });
+  if (changed) await forgetCourseList(deps, user.id); // a new session: read the course list live again
   await auditConnect(deps, user.id, 'extension', { refresh: true, channel: 'web', changed });
   return { user, changed };
 }
@@ -312,6 +316,7 @@ export async function refreshFromLaunch(
   const who = await identifyLaunch(deps, input.launch, input.passport);
   const user = await existingUser(deps, who.moodleUserId);
   const changed = await storeCredential(deps, user.id, who.parsed, { via: 'extension', silent: true });
+  if (changed) await forgetCourseList(deps, user.id);
   await auditConnect(deps, user.id, 'extension', { refresh: true, channel: 'ws', changed });
   return { user, changed };
 }

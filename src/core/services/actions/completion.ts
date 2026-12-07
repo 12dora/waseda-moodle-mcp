@@ -84,7 +84,7 @@ async function manualCompletionState(api: MoodleApi, courseId: number, cmid: num
 async function courseNameOf(ctx: ServiceContext, courseId: number): Promise<string> {
   const fallback = `course ${courseId}`;
   try {
-    const courses = await listAllCourses(ctx);
+    const courses = await listAllCourses(ctx, [courseId]);
     return courses.find((c) => c.id === courseId)?.name ?? fallback;
   } catch (e) {
     if (e instanceof NeedsReconnect) throw e;

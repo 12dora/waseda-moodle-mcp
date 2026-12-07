@@ -118,12 +118,14 @@ async function overviewGrades(ctx: ServiceContext, api: MoodleApi): Promise<Grad
   );
   const grades = res?.grades ?? [];
   if (grades.length === 0) return { overview: [], note: GRADEBOOK_HIDDEN_HINT };
-  const names = new Map((await listAllCourses(ctx)).map((c) => [c.id, c.name] as const));
+  // the graded course ids: one missing from a stored course list (enrolled since) reads the list live once
+  const need = grades.flatMap((g) => (typeof g.courseid === 'number' ? [g.courseid] : []));
+  const names = new Map((await listAllCourses(ctx, need)).map((c) => [c.id, c.name] as const));
   return { overview: grades.map((g) => mapCourseGrade(g, names)) };
 }
 
 async function courseGrades(ctx: ServiceContext, api: MoodleApi, courseId: number): Promise<GradesResult> {
-  const coursesP = listAllCourses(ctx);
+  const coursesP = listAllCourses(ctx, [courseId]);
   coursesP.catch(() => undefined); // avoid an unhandled rejection if the items call fails first
   const res = await orNoPermission(
     api.call<{ usergrades?: Array<{ gradeitems?: RawGradeItem[] }> }>(ITEMS_FN, {

@@ -147,14 +147,23 @@ export function pickLang(html: string | null | undefined, lang?: string | null):
 
 // ------------------------------------------------------------------ course names / cmid lookup
 
-/** Course id -> decoded course name from the memoised full course list. Empty map when Moodle fails. */
-export async function courseNameMap(ctx: ServiceContext): Promise<Map<number, string>> {
+/**
+ * Course id -> decoded course name from the full course list (stored copy while fresh). `need`: ids the caller looks
+ * up; one missing from a stored copy reads the list live once per request. Empty map when Moodle fails.
+ */
+export async function courseNameMap(ctx: ServiceContext, need: readonly number[] = []): Promise<Map<number, string>> {
   try {
-    return new Map((await listAllCourses(ctx)).map((c) => [c.id, c.name]));
+    return new Map((await listAllCourses(ctx, need)).map((c) => [c.id, c.name]));
   } catch (e) {
     if (e instanceof MoodleError || e instanceof MoodleUnavailable) return new Map();
     throw e;
   }
+}
+
+/** `courseId`'s name from `names` (courseNameMap); one missing reads the list live once per request. */
+export async function courseNameIn(ctx: ServiceContext, names: Map<number, string>, courseId: number): Promise<string> {
+  const name = names.get(courseId) ?? (await courseNameMap(ctx, [courseId])).get(courseId);
+  return name ?? `Course ${courseId}`;
 }
 
 export interface CourseModuleInfo {

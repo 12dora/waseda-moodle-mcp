@@ -235,15 +235,26 @@ describe('getCourseOutline', () => {
     });
   });
 
-  it('asks Moodle for one section and filters by number', async () => {
-    const { ctx, api } = makeFakeContext({ responses: responses() });
+  it('stores the whole course once and filters by section number (the next call is served from the store)', async () => {
+    const { ctx, api, state } = makeFakeContext({ responses: responses() });
+    const outline = await getCourseOutline(ctx, 101, { sectionNumber: 2 });
+    expect(api.calls.find((c) => c.fn === CONTENTS)?.params).toEqual({ courseid: 101 });
+    expect(outline.sections.map((s) => s.name)).toEqual(['Week 2']);
+    expect(state.snapshotWrites.map((w) => w.courseId)).toEqual([101]);
+    await expect(getCourseOutline(ctx, 101, { sectionNumber: 9 })).rejects.toBeInstanceOf(NotFound);
+    expect(api.count(CONTENTS)).toBe(1);
+  });
+
+  it('reads the section live when the snapshot store fails', async () => {
+    const { ctx, api, store } = makeFakeContext({ responses: responses() });
+    store.getCourseSnapshots = () => Promise.reject(new Error('D1 down'));
     const outline = await getCourseOutline(ctx, 101, { sectionNumber: 2 });
     expect(api.calls.find((c) => c.fn === CONTENTS)?.params).toEqual({
       courseid: 101,
       options: [{ name: 'sectionnumber', value: 2 }],
     });
     expect(outline.sections.map((s) => s.name)).toEqual(['Week 2']);
-    await expect(getCourseOutline(ctx, 101, { sectionNumber: 9 })).rejects.toBeInstanceOf(NotFound);
+    expect(outline.asOf).toBeUndefined();
   });
 
   it('falls back to a stand-in course when Moodle does not list it, and validates ids', async () => {

@@ -1,15 +1,21 @@
 /** "My courses": which enrolled courses count by default (confirmed selection, or an automatic suggestion). */
 
 import type { MoodleApi, ServiceContext } from '../context';
-import { InvalidInput, MoodleError } from '../errors';
+import { InvalidInput } from '../errors';
 import { decodeEntities } from '../html';
 import { fromTs, nowMs, nowSec } from '../time';
 import type { Course, UserSettings } from '../types';
+import {
+  enrolledRaw,
+  forgetCourseList,
+  LIST_MAX_AGE_MS,
+  type RawCourse,
+  refreshCourseList,
+  scopeInputs,
+} from './course-list';
 import { lookupTerms, termFit } from './syllabus';
 import { requirePositiveInt } from './validate';
 
-const TIMELINE_FN = 'core_course_get_enrolled_courses_by_timeline_classification';
-const ENROL_FN = 'core_enrol_get_users_courses';
 const EVENTS_FN = 'core_calendar_get_action_events_by_timesort';
 const DAY_MS = 86_400_000;
 const RECENT_ACCESS_MS = 21 * DAY_MS;
@@ -21,24 +27,6 @@ export interface CourseScope {
   mode: 'mine' | 'auto';
   mine: Set<number>;
   courses: Course[]; // every enrolled course, flags filled
-}
-
-interface RawCourse {
-  id?: number;
-  fullname?: string;
-  shortname?: string;
-  idnumber?: string;
-  startdate?: number;
-  enddate?: number;
-  viewurl?: string;
-  progress?: number | null;
-  hasprogress?: boolean;
-  coursecategory?: string | null;
-}
-
-interface RawEnrolled {
-  id?: number;
-  lastaccess?: number;
 }
 
 interface RawEventsPage {
@@ -73,30 +61,9 @@ export function mapCourse(raw: RawCourse, baseUrl = ''): Course {
   };
 }
 
-async function fetchRawCourses(api: MoodleApi): Promise<RawCourse[]> {
-  const res = await api.call<{ courses?: RawCourse[] } | RawCourse[]>(TIMELINE_FN, {
-    classification: 'allincludinghidden',
-    limit: 0,
-  });
-  return Array.isArray(res) ? res : (res?.courses ?? []);
-}
-
-/** Every enrolled course from ONE Moodle call (also those hidden on the Moodle dashboard); flags are neutral. */
-export async function fetchEnrolledCourses(api: MoodleApi): Promise<Course[]> {
-  return (await fetchRawCourses(api)).map((c) => mapCourse(c, api.baseUrl));
-}
-
-/** course id -> lastaccess (unix s). Best effort: the scope still works without it. */
-async function fetchLastAccess(api: MoodleApi): Promise<Map<number, number>> {
-  try {
-    const raw = await api.call<RawEnrolled[]>(ENROL_FN, { userid: api.moodleUserId, returnusercount: 0 });
-    const out = new Map<number, number>();
-    for (const c of Array.isArray(raw) ? raw : []) if (c.id && c.lastaccess) out.set(c.id, c.lastaccess);
-    return out;
-  } catch (e) {
-    if (e instanceof MoodleError) return new Map();
-    throw e;
-  }
+/** Every enrolled course (also those hidden on the Moodle dashboard; stored copy while fresh); flags are neutral. */
+export async function fetchEnrolledCourses(ctx: ServiceContext, api: MoodleApi): Promise<Course[]> {
+  return (await enrolledRaw(ctx, api)).map((c) => mapCourse(c, api.baseUrl));
 }
 
 /**
@@ -167,6 +134,10 @@ interface ScopeState {
   calendarSignal: boolean;
   scope: Promise<CourseScope> | null;
   terms: Promise<Map<number, string | null>> | null;
+  /** Course ids whose terms were asked for in this request. */
+  termIds: Set<number>;
+  /** How old a stored course list may be (services/course-list.ts; the cron asks for a younger one). */
+  listMaxAgeMs: number;
   /** ONE 30-day action-events call per request, shared by every tool that resolves the scope. */
   events: Promise<ReadonlySet<number>> | null;
 }
@@ -176,7 +147,15 @@ const states = new WeakMap<ServiceContext, ScopeState>();
 function stateOf(ctx: ServiceContext): ScopeState {
   let s = states.get(ctx);
   if (!s) {
-    s = { syllabusLookup: ctx.syllabusLookup ?? true, calendarSignal: true, scope: null, terms: null, events: null };
+    s = {
+      syllabusLookup: ctx.syllabusLookup ?? true,
+      calendarSignal: true,
+      scope: null,
+      terms: null,
+      termIds: new Set(),
+      listMaxAgeMs: LIST_MAX_AGE_MS,
+      events: null,
+    };
     states.set(ctx, s);
   }
   return s;
@@ -188,11 +167,23 @@ async function lookupCourseTerms(ctx: ServiceContext, raw: RawCourse[], enabled:
   return new Map([...infos].map(([id, info]) => [id, info?.term ?? null]));
 }
 
+/** Terms are looked up once per request; a course a refreshed list adds is looked up on its own. */
+function termsOf(ctx: ServiceContext, state: ScopeState, raw: RawCourse[]): Promise<Map<number, string | null>> {
+  const fresh = raw.filter((c) => !state.termIds.has(Number(c.id ?? 0)));
+  for (const c of fresh) state.termIds.add(Number(c.id ?? 0));
+  if (state.terms === null) {
+    state.terms = lookupCourseTerms(ctx, raw, state.syllabusLookup);
+  } else if (fresh.length > 0) {
+    const added = lookupCourseTerms(ctx, fresh, state.syllabusLookup);
+    state.terms = Promise.all([state.terms, added]).then(([a, b]) => new Map([...a, ...b]));
+  }
+  return state.terms;
+}
+
 async function computeScope(ctx: ServiceContext, state: ScopeState): Promise<CourseScope> {
   const api = await ctx.moodle();
-  const raw = await fetchRawCourses(api);
-  state.terms ??= lookupCourseTerms(ctx, raw, state.syllabusLookup);
-  const [access, terms] = await Promise.all([fetchLastAccess(api), state.terms]);
+  const { raw, access: accessP } = await scopeInputs(ctx, api, state.listMaxAgeMs);
+  const [access, terms] = await Promise.all([accessP, termsOf(ctx, state, raw)]);
   const now = nowMs();
   const candidates = raw.map((r): Candidate => {
     const course = { ...mapCourse(r, api.baseUrl), lastAccess: fromTs(access.get(Number(r.id))) };
@@ -211,16 +202,20 @@ async function computeScope(ctx: ServiceContext, state: ScopeState): Promise<Cou
 /**
  * Memoised per ServiceContext (= per request); the options apply to the first resolution of a context.
  * `syllabusLookup: false` (env kill switch, scheduled sweep) stops the public syllabus fetches (cached rows still
- * answer); `calendarSignal: false` (scheduled sweep) skips the one 30-day events call of the automatic suggestion.
+ * answer); `calendarSignal: false` (scheduled sweep) skips the one 30-day events call of the automatic suggestion;
+ * `listMaxAgeMs` (scheduled sweep) re-reads a stored course list older than that (default: LIST_MAX_AGE_MS);
+ * `recompute` drops the memo (after refreshCourseList).
  */
 export function resolveScope(
   ctx: ServiceContext,
-  opts: { syllabusLookup?: boolean; calendarSignal?: boolean } = {},
+  opts: { syllabusLookup?: boolean; calendarSignal?: boolean; listMaxAgeMs?: number; recompute?: boolean } = {},
 ): Promise<CourseScope> {
   const state = stateOf(ctx);
+  if (opts.recompute) state.scope = null;
   if (state.scope === null) {
     state.syllabusLookup = opts.syllabusLookup ?? state.syllabusLookup;
     state.calendarSignal = opts.calendarSignal ?? state.calendarSignal;
+    state.listMaxAgeMs = opts.listMaxAgeMs ?? state.listMaxAgeMs;
   }
   state.scope ??= computeScope(ctx, state);
   return state.scope;
@@ -236,8 +231,13 @@ function validateIds(ids: number[], enrolled: ReadonlySet<number>): number[] {
 /** `null` returns to the automatic suggestion. Only changes our own filter, never Moodle. */
 export async function setMyCourses(ctx: ServiceContext, ids: number[] | null): Promise<UserSettings> {
   if (ids?.length === 0) throw new InvalidInput('Select at least one course, or reset to the suggestion.');
+  // a change of the selection reads the course list again (validated against it, then stored); a reset that reads
+  // nothing drops the stored copy instead, so the next request reads it live
+  const refreshed = refreshCourseList(ctx);
+  if (refreshed) stateOf(ctx).scope = null;
   const myCourseIds =
     ids === null ? null : validateIds(ids, new Set((await resolveScope(ctx)).courses.map((c) => c.id)));
+  if (ids === null && refreshed) await forgetCourseList(ctx, ctx.user.id);
   const next: UserSettings = { ...ctx.user.settings, myCourseIds };
   await ctx.store.updateSettings(ctx.user.id, next);
   ctx.user.settings = next;
