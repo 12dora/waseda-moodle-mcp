@@ -3,7 +3,13 @@
  * request sent behind our own in-flight requests spends its time waiting in Moodle's queue, not being worked on. The
  * line keeps at most `max` requests on the wire (the rest wait here, first in first out) and starts each request's
  * deadline clock only when it reaches the head: when every request sent before it has settled.
+ *
+ * A parallel line (the read-only ajax lane) carries requests Moodle runs without the session lock: they do not wait
+ * for each other in Moodle, so each deadline clock starts when the request is sent.
  */
+
+import { MoodleUnavailable } from '../../errors';
+import { maintenanceError } from './page-errors';
 
 /**
  * Requests of one session on the wire at once: one that Moodle runs plus one pipelined behind it. More would only
@@ -11,6 +17,13 @@
  * fifth of the time against strictly one at a time).
  */
 export const MAX_IN_FLIGHT = 2;
+
+/**
+ * Read-only ajax POSTs of one session on the wire at once, beside the line's MAX_IN_FLIGHT. A Workers invocation keeps
+ * at most 6 connections open at once (D1 queries and other fetches included; the rest wait in the runtime with their
+ * deadline running): 2 + 3 leaves one for D1 and the syllabus or other fetches that overlap Moodle requests.
+ */
+export const READ_ONLY_IN_FLIGHT = 3;
 
 export interface Timing {
   /** From the call to the settle, the wait in the line included. */
@@ -125,13 +138,23 @@ export class RequestLine {
 
   private readonly max: number;
 
-  constructor(max = MAX_IN_FLIGHT) {
+  /** `parallel`: the requests do not queue behind each other in Moodle, so every deadline starts at the send. */
+  constructor(
+    max = MAX_IN_FLIGHT,
+    private readonly parallel = false,
+  ) {
     this.max = Number.isFinite(max) ? Math.max(1, Math.trunc(max)) : MAX_IN_FLIGHT;
+  }
+
+  /** A parallel line (requests Moodle runs without the session lock): READ_ONLY_IN_FLIGHT at once by default. */
+  static parallel(max = READ_ONLY_IN_FLIGHT): RequestLine {
+    return new RequestLine(max, true);
   }
 
   /**
    * Runs one request: waits for a place (first in first out), calls `ready`, sends with a deadline that starts at
-   * the head of the line (hard cap: twice `timeoutMs` after sending), and frees the place on every outcome.
+   * the head of the line (parallel line: at the send; hard cap: twice `timeoutMs` after sending), and frees the place
+   * on every outcome.
    */
   async run<T>(job: Job<T>): Promise<T> {
     const queued = Date.now();
@@ -143,7 +166,7 @@ export class RequestLine {
       this.free();
       throw e;
     }
-    const turn = new Turn(this, job.timeoutMs, new Set(this.onWire));
+    const turn = new Turn(this, job.timeoutMs, new Set(this.parallel ? [] : this.onWire));
     this.onWire.add(turn);
     try {
       return await untilAborted(job.send(turn.signal), turn.signal);
@@ -183,9 +206,27 @@ export class RequestLine {
   }
 }
 
-/** A request's path and query for a trace log: the sesskey is dropped (it authorises writes); ids and names stay. */
-export function tracePath(url: string): string {
+/** `url` without its sesskey (it authorises writes); ids and names stay. */
+function withoutSesskey(url: string): URL {
   const u = new URL(url);
   u.searchParams.delete('sesskey');
+  return u;
+}
+
+/** A request's path and query for a trace log, without the sesskey. */
+export function tracePath(url: string): string {
+  const u = withoutSesskey(url);
   return `${u.pathname}${u.search}`;
+}
+
+/** A page address safe to show the user: no sesskey (forms and confirmations carry it in the query). */
+export const userUrl = (url: string): string => withoutSesskey(url).toString();
+
+/** A 5xx answer: Moodle's maintenance page (always 503) says so; anything else is just unreachable. */
+export async function unavailable(res: Response): Promise<MoodleUnavailable> {
+  if (res.status !== 503) {
+    discard(res);
+    return new MoodleUnavailable();
+  }
+  return maintenanceError(await res.text().catch(() => '')) ?? new MoodleUnavailable();
 }

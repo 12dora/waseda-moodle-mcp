@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { BudgetExceeded, InvalidInput, MoodleError, MoodleUnavailable, NeedsReconnect } from '../../../src/core/errors';
+import { isWriteCall } from '../../../src/core/moodle/client';
 import { MoodleWebSession, type MoodleWebSessionOptions } from '../../../src/core/moodle/web/session';
 
 const BASE = 'https://wsdmoodle.waseda.jp';
@@ -92,11 +93,124 @@ describe('MoodleWebSession.ajax', () => {
     const calls = [
       session.ajax('core_get_fragment', { component: 'core_course', args: [{ name: 'modname', value: 'assign' }] }),
       session.ajax('core_get_fragment', { component: 'core_course', args: [{ name: 'modname', value: 'quiz' }] }),
-      ...Array.from({ length: 30 }, (_, i) => session.ajax('core_courseformat_get_state', { courseid: i + 1 })),
+      ...Array.from({ length: 30 }, (_, i) => session.ajax('core_course_get_module', { id: i + 1 })),
     ];
     await Promise.all(calls);
     const sizes = requestsOf(fetchMock).map((r) => bodyOf(r.init).length);
     expect(sizes.sort((x, y) => x - y)).toEqual([1, 1, 5, 25]);
+  });
+
+  it('never mixes read-only and lock-taking calls in one POST; read-only ones go in small POSTs', async () => {
+    const { session, fetchMock } = setup(ajaxEcho((fn, args) => ok({ fn, args })));
+    const answers = await Promise.all([
+      session.ajax('core_course_get_module', { id: 7001 }),
+      ...Array.from({ length: 10 }, (_, i) => session.ajax('core_courseformat_get_state', { courseid: i + 1 })),
+      session.ajax('core_session_touch'),
+      session.ajax('core_message_get_conversations', { userid: 7001 }),
+    ]);
+    expect(answers[3]).toEqual({ fn: 'core_courseformat_get_state', args: { courseid: 3 } });
+    expect(answers[12]).toEqual({ fn: 'core_message_get_conversations', args: { userid: 7001 } });
+    const posts = requestsOf(fetchMock).map((r) => bodyOf(r.init).map((e) => e.methodname));
+    // 11 read-only calls: 3 POSTs (the lane's width), at most 4 calls each, balanced
+    const gs = 'core_courseformat_get_state';
+    expect(posts).toEqual([
+      ['core_course_get_module', 'core_session_touch'],
+      [gs, gs, gs, gs],
+      [gs, gs, gs, gs],
+      [gs, gs, 'core_message_get_conversations'],
+    ]);
+    const infos = requestsOf(fetchMock).map((r) => r.url.searchParams.get('info'));
+    expect(infos).toEqual(['2_calls', '4_calls', '4_calls', '3_calls']);
+  });
+
+  it('invalidsesskey on read-only POSTs: each POST is resent once with the renewed sesskey', async () => {
+    const sent: Array<{ key: string | null; fns: string[] }> = [];
+    const { session, fetchMock } = setup((url, init) => {
+      if (url.pathname === '/user/preferences.php') return html(PROFILE);
+      const entries = JSON.parse(String(init.body)) as Array<{ methodname: string; args: Record<string, unknown> }>;
+      sent.push({ key: url.searchParams.get('sesskey'), fns: entries.map((e) => e.methodname) });
+      if (url.searchParams.get('sesskey') === 'Key0000001') {
+        return json({ error: 'Invalid sesskey', errorcode: 'invalidsesskey' });
+      }
+      return json(entries.map((e) => ok(e.args)));
+    });
+    const got = await Promise.all([
+      session.ajax('core_courseformat_get_state', { courseid: 1 }),
+      session.ajax('core_courseformat_get_state', { courseid: 2 }),
+      session.ajax('core_course_get_module', { id: 3 }),
+    ]);
+    expect(got).toEqual([{ courseid: 1 }, { courseid: 2 }, { id: 3 }]);
+    const byKey = (key: string) => sent.filter((s) => s.key === key).map((s) => s.fns.join(','));
+    const posts = ['core_course_get_module', 'core_courseformat_get_state', 'core_courseformat_get_state'];
+    expect(byKey('Key0000001').sort()).toEqual(posts);
+    expect(byKey('Prof1leKey').sort()).toEqual(posts);
+    const pageReads = requestsOf(fetchMock).filter((r) => r.url.pathname === '/user/preferences.php').length;
+    expect(pageReads).toBe(1); // concurrent refusals share one read
+  });
+
+  it('a late invalidsesskey after the renewal: resent with the renewed key, no second page read', async () => {
+    let openGate = () => {};
+    const gate = new Promise<void>((r) => {
+      openGate = r;
+    });
+    const sent: Array<{ key: string | null; courseid: unknown }> = [];
+    const { session, fetchMock } = setup(async (url, init) => {
+      if (url.pathname === '/user/preferences.php') return html(PROFILE);
+      const entries = JSON.parse(String(init.body)) as Array<{ args: Record<string, unknown> }>;
+      const key = url.searchParams.get('sesskey');
+      sent.push({ key, courseid: entries[0]?.args.courseid });
+      if (key !== 'Key0000001') return json(entries.map((e) => ok(e.args)));
+      if (entries[0]?.args.courseid === 2) await gate; // this refusal arrives late
+      return json({ error: 'Invalid sesskey', errorcode: 'invalidsesskey' });
+    });
+    const first = session.ajax('core_courseformat_get_state', { courseid: 1 });
+    const second = session.ajax('core_courseformat_get_state', { courseid: 2 });
+    await expect(first).resolves.toEqual({ courseid: 1 }); // refused, renewed, resent: all before the late refusal
+    expect(await session.sesskey()).toBe('Prof1leKey');
+    openGate();
+    await expect(second).resolves.toEqual({ courseid: 2 });
+    expect(sent).toEqual([
+      { key: 'Key0000001', courseid: 1 },
+      { key: 'Key0000001', courseid: 2 },
+      { key: 'Prof1leKey', courseid: 1 },
+      { key: 'Prof1leKey', courseid: 2 },
+    ]);
+    const pageReads = requestsOf(fetchMock).filter((r) => r.url.pathname === '/user/preferences.php').length;
+    expect(pageReads).toBe(1);
+    expect(await session.sesskey()).toBe('Prof1leKey');
+  });
+
+  it.each([
+    'core_courseformat_get_state',
+    'core_course_get_updates_since',
+    'core_message_get_conversations',
+    'core_user_get_user_preferences',
+    'message_popup_get_popup_notifications',
+  ])('%s is a read: memoised, not counted as a write, and keeps the memo of pages', async (fn) => {
+    expect(isWriteCall(fn, {})).toBe(false);
+    const { session, fetchMock } = setup((url, init) =>
+      url.pathname === '/lib/ajax/service.php'
+        ? json((JSON.parse(String(init.body)) as unknown[]).map(() => ok(1)))
+        : html('<p>page</p>'),
+    );
+    await session.page('/course/view.php?id=99101');
+    await session.ajax(fn, { courseid: 99101 });
+    await session.ajax(fn, { courseid: 99101 });
+    await session.page('/course/view.php?id=99101');
+    expect(fetchMock).toHaveBeenCalledTimes(2); // one page, one POST: both memoised
+    expect(session.writesSent).toBe(0);
+  });
+
+  it.each([
+    'core_calendar_submit_create_update_form',
+    'core_completion_update_activity_completion_status_manually',
+    'mod_forum_update_discussion_post',
+    'mod_forum_add_discussion_post',
+    'core_message_send_instant_messages',
+    'core_calendar_delete_calendar_events',
+    'mod_forum_set_forum_subscription',
+  ])('%s still counts as a write', (fn) => {
+    expect(isWriteCall(fn, {})).toBe(true);
   });
 
   it('rejects only the entry Moodle refused', async () => {

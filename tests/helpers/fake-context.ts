@@ -7,6 +7,7 @@
 import type {
   ActionRow,
   AuditRow,
+  CourseListRow,
   CourseSnapshotRow,
   DraftUploadResult,
   MailApi,
@@ -45,7 +46,7 @@ interface FakeMoodleOptions {
   uploadToDraft?: MoodleApi['uploadToDraft'];
 }
 
-const WRITE_FN = /save|submit|add|send|update|create|delete|view_|mark/;
+const WRITE_FN = /save|submit|add|send|(?<!get_)update|create|delete|(?<!over)view_|mark/;
 
 function makeFakeMoodle(responses: Record<string, FakeResponse> = {}, opts: FakeMoodleOptions = {}): FakeMoodle {
   const table = new Map<string, FakeResponse>(Object.entries(responses));
@@ -107,6 +108,10 @@ interface FakeStoreState {
   sweptAt: Map<number, number>;
   inferredSchedules: Map<string, InferredSchedule>; // `${userId}:${courseId}`
   dueMarks: Map<string, DueMark & { userId: number }>; // `${userId}:${key}`
+  /** Stored course lists by user id (only with the `courseLists` option; else the store has none). */
+  courseLists: Map<number, CourseListRow>;
+  /** Every putCourseList call, in order. */
+  courseListWrites: Array<{ userId: number; parts: string[] }>;
 }
 
 interface FakeStore {
@@ -114,7 +119,26 @@ interface FakeStore {
   state: FakeStoreState;
 }
 
-function makeFakeStore(): FakeStore {
+/** The course list methods (services/course-list.ts), like the D1 store: a part left out keeps the stored one. */
+function courseListImpl(state: FakeStoreState): Partial<Store> {
+  return {
+    getCourseList: async (userId) => state.courseLists.get(userId) ?? null,
+    putCourseList: async (userId, { courses, access }) => {
+      const cur = state.courseLists.get(userId) ?? { courses: null, coursesAt: null, access: null, accessAt: null };
+      const parts = [courses ? 'courses' : '', access ? 'access' : ''].filter(Boolean);
+      state.courseListWrites.push({ userId, parts });
+      state.courseLists.set(userId, {
+        courses: courses?.json ?? cur.courses,
+        coursesAt: courses?.at ?? cur.coursesAt,
+        access: access?.json ?? cur.access,
+        accessAt: access?.at ?? cur.accessAt,
+      });
+    },
+    deleteCourseList: async (userId) => void state.courseLists.delete(userId),
+  };
+}
+
+function makeFakeStore(opts: { courseLists?: boolean } = {}): FakeStore {
   const state: FakeStoreState = {
     users: new Map(),
     courseSnapshots: new Map(),
@@ -126,6 +150,8 @@ function makeFakeStore(): FakeStore {
     sweptAt: new Map(),
     inferredSchedules: new Map(),
     dueMarks: new Map(),
+    courseLists: new Map(),
+    courseListWrites: [],
   };
 
   const impl: Partial<Store> = {
@@ -241,6 +267,8 @@ function makeFakeStore(): FakeStore {
         .slice(0, o.limit),
   };
 
+  if (opts.courseLists) Object.assign(impl, courseListImpl(state));
+
   // Methods nobody implemented fail loudly instead of returning undefined.
   const store = new Proxy(impl, {
     get(target, prop) {
@@ -297,6 +325,11 @@ export interface FakeContextOptions extends FakeMoodleOptions {
   source?: string;
   /** Mail client of a user with a mail connection (tests/helpers/fake-mail.ts); omitted = no mail connection. */
   mail?: MailApi;
+  /**
+   * The store keeps course lists (services/course-list.ts). Off by default: the course list methods then fail, which
+   * the service treats as "no copy", so every request reads Moodle as before.
+   */
+  courseLists?: boolean;
 }
 
 export interface FakeContext {
@@ -310,7 +343,7 @@ export interface FakeContext {
 
 export function makeFakeContext(opts: FakeContextOptions = {}): FakeContext {
   const api = makeFakeMoodle(opts.responses, opts);
-  const fake = makeFakeStore();
+  const fake = makeFakeStore({ courseLists: opts.courseLists });
   const deferred: Promise<unknown>[] = [];
   const user = makeUser({ moodleUserId: api.moodleUserId, ...opts.user });
   fake.state.users.set(user.id, user);

@@ -622,28 +622,54 @@ describe('ctx.moodle()', () => {
         await markBusy(Date.now() + 90_000);
         const stale = [{ error: true, exception: { errorcode: 'invalidsesskey', message: 'Invalid sesskey' } }];
         let requests = 0;
+        let abortedAt = 0;
+        // each request is awaited as an event: real async work (crypto, SQLite, body reads) runs as long as it takes
+        // while the fake clock stands still; it moves only where the test advances it
+        const onSent: Array<() => void> = [];
+        const sent = [0, 1].map(() => new Promise<void>((r) => onSent.push(r)));
         const fetchMock = vi.fn((url: RequestInfo | URL, init?: RequestInit) => {
+          onSent[requests]?.();
           // the touch answers after 12 s (the session came free, but the stored sesskey is stale) ...
           if (++requests === 1 && String(url).includes('info=core_session_touch')) {
             return new Promise<Response>((resolve) => setTimeout(() => resolve(Response.json(stale)), 12_000));
           }
           // ... and the sesskey read that follows hangs until it is given up
-          return new Promise<Response>((_, reject) =>
-            init?.signal?.addEventListener('abort', () => reject(new Error('aborted'))),
-          );
+          return new Promise<Response>((_, reject) => {
+            const abort = () => {
+              abortedAt = Date.now();
+              reject(new Error('aborted'));
+            };
+            if (init?.signal?.aborted) abort();
+            else init?.signal?.addEventListener('abort', abort);
+          });
         });
         vi.stubGlobal('fetch', fetchMock);
         const started = Date.now();
         let failedAt = 0;
         const client = (await waiting()).moodle();
-        client.catch(() => (failedAt = Date.now()));
-        const e = await drive(client).catch((x: unknown) => x);
+        const failure = client.then(
+          () => null,
+          (x: unknown) => {
+            failedAt = Date.now();
+            return x;
+          },
+        );
+        await Promise.race([sent[0], failure]); // the check (touch) is sent
+        const touchAt = Date.now();
+        await vi.advanceTimersByTimeAsync(12_000); // the stale-sesskey answer
+        await Promise.race([sent[1], failure]); // the sesskey read is sent
+        expect([requests, failedAt]).toEqual([2, 0]); // not failed early
+        await vi.advanceTimersByTimeAsync(MCP_BUSY_WAIT_MS - 12_000 - 1);
+        expect(abortedAt).toBe(0); // the read is still running 1 ms before the check's one deadline
+        await vi.advanceTimersByTimeAsync(1);
+        const e = await failure; // no more fake time passes: the rest is real async work only
         expect(e).toBeInstanceOf(MoodleBusy);
-        expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(2);
-        expect(failedAt - started).toBeGreaterThanOrEqual(MCP_BUSY_WAIT_MS);
-        expect(failedAt - started).toBeLessThan(MCP_BUSY_WAIT_MS + 1_000); // not 12 s + another 20 s
-        const until = (await stored())?.busyUntil ?? 0;
-        expect(until - started).toBeGreaterThanOrEqual(MCP_BUSY_WAIT_MS + 120_000);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        // the check's one deadline (the whole wait) aborted the read: not 12 s + a fresh 20 s per request
+        expect(abortedAt - touchAt).toBe(MCP_BUSY_WAIT_MS);
+        expect(failedAt - started).toBe(MCP_BUSY_WAIT_MS);
+        const busyMark = (await stored())?.busyUntil ?? 0;
+        expect(busyMark - started).toBeGreaterThanOrEqual(MCP_BUSY_WAIT_MS + 120_000);
         expect(created).toHaveLength(0);
       });
 

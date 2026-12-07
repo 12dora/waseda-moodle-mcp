@@ -1,18 +1,19 @@
 /**
  * The web session transport (WebSession): one user's MoodleSession cookie + sesskey against MOODLE_URL.
- * Ajax calls of one tick share one /lib/ajax/service.php POST; pages are fetched without automatic redirects (each
- * hop is checked: the cookie only ever goes to baseUrl) and memoised by path; every request goes through the
- * request line (request-line.ts). Never logs cookies, sesskeys or bodies.
+ * Lock-taking ajax calls of one tick share one /lib/ajax/service.php POST, read-only ones (ajax-batch.ts) go in small
+ * POSTs of their own over a parallel lane; pages are fetched without automatic redirects (each hop is checked: the
+ * cookie only ever goes to baseUrl) and memoised by path; every other request goes through the request line
+ * (request-line.ts). Never logs cookies, sesskeys or bodies.
  */
 
 import { InvalidInput, MoodleBusy, MoodleError, MoodleUnavailable, NeedsReconnect, WmmError } from '../../errors';
 import { isWriteCall, trackWrite } from '../client';
 import { MOODLE_URL } from '../launch';
 import { sessionCookie } from '../wire';
-import { batches, batchFailure, type Pending, settle } from './ajax-batch';
+import { batches, batchFailure, type Pending, readOnlyBatch, settle } from './ajax-batch';
 import { pageConfig } from './html';
-import { maintenanceError, pageError, underMaintenance } from './page-errors';
-import { arrived, best, discard, RequestLine, type Timing, tracePath } from './request-line';
+import { pageError, underMaintenance } from './page-errors';
+import { arrived, best, discard, RequestLine, type Timing, tracePath, unavailable, userUrl } from './request-line';
 import type { WebPage, WebRequest, WebSession } from './types';
 
 export interface MoodleWebSessionOptions {
@@ -71,22 +72,6 @@ interface Answer {
   cookie: string | null;
 }
 
-/** A 5xx answer: Moodle's maintenance page (always 503) says so; anything else is just unreachable. */
-async function unavailable(res: Response): Promise<MoodleUnavailable> {
-  if (res.status !== 503) {
-    discard(res);
-    return new MoodleUnavailable();
-  }
-  return maintenanceError(await res.text().catch(() => '')) ?? new MoodleUnavailable();
-}
-
-/** A page address safe to show the user: no sesskey (forms and confirmations carry it in the query). */
-function userUrl(url: string): string {
-  const u = new URL(url);
-  u.searchParams.delete('sesskey');
-  return u.toString();
-}
-
 export class MoodleWebSession implements WebSession {
   readonly baseUrl: string;
   readonly moodleUserId: number;
@@ -104,6 +89,8 @@ export class MoodleWebSession implements WebSession {
   private readonly reads = new Map<string, Promise<unknown>>();
   private queue: Pending[] = [];
   private readonly line: RequestLine;
+  /** Read-only ajax POSTs: no session lock in Moodle, so they neither wait in nor occupy the line. */
+  private readonly readLine = RequestLine.parallel();
 
   constructor(opts: MoodleWebSessionOptions) {
     this.opts = opts;
@@ -125,7 +112,8 @@ export class MoodleWebSession implements WebSession {
   // ------------------------------------------------------------------ transport
 
   /**
-   * One request with the cookie to a baseUrl URL through the request line (charged as it leaves the line), never
+   * One request with the cookie to a baseUrl URL through the request line (default: the session's lock-taking one;
+   * charged as it leaves the line), never
    * following redirects, `read` under the deadline and in its place on the wire. Network failures, timeouts and 5xx
    * -> MoodleUnavailable (a timeout -> MoodleBusy when onTimeout returns the busy mark). A rotated cookie is not taken
    * from here: the caller stores it once the answer passed its checks (a dead session's answer carries a visitor one).
@@ -134,13 +122,13 @@ export class MoodleWebSession implements WebSession {
     url: string,
     init: RequestInit,
     read: (res: Response) => Promise<T>,
-    timeoutMs = this.timeoutMs,
+    { timeoutMs = this.timeoutMs, line = this.line }: { timeoutMs?: number | undefined; line?: RequestLine } = {},
   ): Promise<T> {
     if (this.ended) throw new NeedsReconnect(ENDED_MSG);
     if (new URL(url).origin !== this.origin) throw new InvalidInput('Only Waseda Moodle pages can be fetched.');
     const sent: Sent = { timing: null, status: null };
     try {
-      return await this.line.run({
+      return await line.run({
         timeoutMs,
         ready: () => {
           if (this.ended) throw new NeedsReconnect(ENDED_MSG);
@@ -187,17 +175,19 @@ export class MoodleWebSession implements WebSession {
    * Store a rotated cookie with acceptCookie once the answer is known to be good.
    */
   send(url: string, init: RequestInit & { duplex?: 'half' }, timeoutMs?: number): Promise<Response> {
-    return this.exchange(url, init, async (res) => res, timeoutMs);
+    return this.exchange(url, init, async (res) => res, { timeoutMs });
   }
 
-  private async answer(url: string, init: RequestInit): Promise<Answer> {
-    return this.exchange(url, init, async (res) => {
-      const raw = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
-      const cookie = sessionCookie(res);
-      if (raw === null) return { status: res.status, location: null, body: await res.text(), cookie };
-      discard(res);
-      return { status: res.status, location: this.absolute(raw), body: '', cookie };
-    });
+  private answer(url: string, init: RequestInit, line = this.line): Promise<Answer> {
+    return this.exchange(url, init, (res) => this.read(res), { line });
+  }
+
+  private async read(res: Response): Promise<Answer> {
+    const raw = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
+    const cookie = sessionCookie(res);
+    if (raw === null) return { status: res.status, location: null, body: await res.text(), cookie };
+    discard(res);
+    return { status: res.status, location: this.absolute(raw), body: '', cookie };
   }
 
   private absolute(location: string): string {
@@ -355,8 +345,9 @@ export class MoodleWebSession implements WebSession {
     return this.keyRead;
   }
 
-  /** Moodle refused the cached sesskey: reads the current one (concurrent callers share the read). */
-  async renewSesskey(): Promise<string> {
+  /** Moodle refused `rejected` (the request's sesskey): reads the current one (shared), unless already renewed. */
+  async renewSesskey(rejected?: string): Promise<string> {
+    if (rejected && this.key && this.key !== rejected) return this.key;
     if (!this.keyRead) this.key = null;
     return this.sesskey();
   }
@@ -418,7 +409,7 @@ export class MoodleWebSession implements WebSession {
     const url = `${this.baseUrl}/lib/ajax/service.php?${new URLSearchParams({ sesskey: key, info })}`;
     const body = JSON.stringify(batch.map((p, index) => ({ index, methodname: p.fn, args: p.args })));
     const init = { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body };
-    const a = await this.answer(url, init);
+    const a = await this.answer(url, init, readOnlyBatch(batch) ? this.readLine : this.line);
     if (a.location !== null) {
       this.checkLocation(a.location);
       throw new MoodleUnavailable();
@@ -430,7 +421,7 @@ export class MoodleWebSession implements WebSession {
       return parsed as unknown[];
     }
     if (failure.code === 'invalidsesskey' && retry) {
-      await this.renewSesskey();
+      await this.renewSesskey(key);
       return this.postBatch(batch, false);
     }
     this.checkSignedIn('', failure.code);

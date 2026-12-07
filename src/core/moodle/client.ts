@@ -49,9 +49,9 @@ export { encodeParams } from './wire';
 /** Moodle rejected the token of one request (internal: the client renews or turns it into NeedsReconnect). */
 class TokenRejected extends NeedsReconnect {}
 
-/** Calls that change what Moodle stores. `can_add_discussion` is a read despite its `add`. */
+/** Calls that change what Moodle stores. `can_add_discussion`, `get_updates_since`, `*_overview_*` are reads. */
 const WRITE_FN =
-  /save|submit|(?<!can_)add|send|update|create|delete|view_|mark|start_|finish|process|remove|reset|toggle|_set_/;
+  /save|submit|(?<!can_)add|send|(?<!get_)update|create|delete|(?<!over)view_|mark|start_|finish|process|remove|reset|toggle|_set_/;
 /** Calls that allocate an id: never memoised, but they change nothing. */
 const ALLOCATE_FN = /_unused_/;
 /** Mobile-app pages that save what they carry (`tool_mobile_get_content` args), e.g. questionnaire `nextpage`. */
