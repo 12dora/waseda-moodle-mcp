@@ -19,7 +19,7 @@ import { meterD1 } from './metered-d1';
 import { runRenewal } from './renew-cron';
 import { logRequest } from './request-log';
 import { createD1Store } from './store-d1';
-import { runCourseSweep, SCHEDULED_QUERY_BUDGET, SWEEP_CALL_BUDGET } from './sweep-cron';
+import { runCourseSweep, SCHEDULED_QUERY_BUDGET, SWEEP_CALL_BUDGET, SWEEP_START_QUERIES } from './sweep-cron';
 
 const PURGE_CURSOR_KEY = 'purge-cursor';
 const ACCESS_TOKEN_TTL_SEC = 43_200; // 12 h: fewer refreshes = fewer KV writes (Free: 1000/day)
@@ -29,8 +29,11 @@ const PURGE_HOUR_UTC = 3;
 const PURGE_MINUTE_UTC = 17;
 /** The night runs, 15–21 UTC (00–06 JST), only keep the Moodle web sessions alive: everything else runs 07–24 JST. */
 const NIGHT_UTC = { first: 15, last: 21 };
-/** What the keepalive leaves for the course sweep on a daytime run. */
-const SWEEP_RESERVE = { moodle: 14, queries: 20 };
+/**
+ * What the keepalive leaves for the course sweep on a daytime run: enough D1 queries to start one user (more would
+ * starve the keepalive on the purge run, whose retention deletes take about 20 queries).
+ */
+const SWEEP_RESERVE = { moodle: 14, queries: SWEEP_START_QUERIES };
 
 const api = createApi();
 

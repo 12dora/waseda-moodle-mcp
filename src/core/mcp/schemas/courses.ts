@@ -24,6 +24,8 @@ export const dueItemsOut = z.looseObject({
   otherCourses: list(dueItem),
   sweep: z.looseObject({ checked: z.number(), stale: z.number(), checkedAt: z.string().nullable() }),
   truncated: z.boolean(),
+  /** When the oldest reused submission status was read; absent = all read live. */
+  statusesAt: z.string().optional(),
   /** Items marked "not mine" left out (0 with include_hidden). */
   hidden: z.number(),
 });
@@ -47,6 +49,7 @@ const moduleSummary = { cmid: z.number(), name: z.string(), modname: z.string() 
 export const courseOutlineOut = z.looseObject({
   course: z.looseObject(course),
   sections: list({ number: z.number(), name: z.string(), modules: list(moduleSummary) }),
+  asOf: z.string().optional(), // served from the stored snapshot: when it was last checked
 });
 
 export const searchContentOut = z.looseObject({

@@ -8,6 +8,9 @@ const RATE_LIMIT_RETENTION_MS = 86_400_000;
 const COURSE_SNAPSHOT_RETENTION_MS = 30 * 86_400_000;
 const INFERRED_SCHEDULE_RETENTION_MS = 30 * 86_400_000; // read for 7 days; older rows only serve as a fallback
 const SYLLABUS_RETENTION_MS = 400 * 86_400_000; // a syllabus is valid for its academic year
+const FORUM_LIST_RETENTION_MS = 86_400_000; // read for 10 minutes; older rows are never used
+const DUE_STATUS_RETENTION_MS = 86_400_000; // read for 10 minutes; older rows are never used
+const ANNOUNCEMENT_RETENTION_MS = 2 * 86_400_000; // read for 2 hours (cached-only due lists: 24 hours)
 const CONSOLE_CACHE_RETENTION_MS = 7 * 86_400_000; // the console's copies of Moodle answers (privacy texts: 7 days)
 
 interface AuditRaw {
@@ -88,6 +91,14 @@ async function purgeTables(db: D1Database, now: number): Promise<Record<string, 
       'DELETE FROM inferred_schedules WHERE checked_at < ?',
       now - INFERRED_SCHEDULE_RETENTION_MS,
     ),
+    forumLists: await run('DELETE FROM forum_lists WHERE fetched_at < ?', now - FORUM_LIST_RETENTION_MS),
+    // the forum marks (cmid 0) stay: their gen must never return to a value an older forum row carries; other rows go
+    // (a new tombstone starts at a random gen: store/due-cache.ts)
+    dueStatuses: await run(
+      'DELETE FROM due_statuses WHERE checked_at < ? AND cmid != 0',
+      now - DUE_STATUS_RETENTION_MS,
+    ),
+    announcements: await run('DELETE FROM announcement_mentions WHERE read_at < ?', now - ANNOUNCEMENT_RETENTION_MS),
     consoleCache: await run('DELETE FROM console_cache WHERE created_at < ?', now - CONSOLE_CACHE_RETENTION_MS),
   };
 }

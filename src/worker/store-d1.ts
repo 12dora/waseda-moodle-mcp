@@ -1,11 +1,16 @@
 /** D1 implementation of the core Store, assembled from per-table-group modules (src/worker/store/*). */
 
 import type { Store } from '../core/context';
+import type { DueCacheMethods } from '../core/due-cache-store';
+import type { ForumListMethods } from '../core/forum-list-store';
 import { actionMethods, uploadMethods } from './store/actions';
 import { calendarMethods } from './store/calendar';
 import { type ConsoleCacheMethods, consoleCacheMethods } from './store/console-cache';
+import { courseListMethods } from './store/course-lists';
+import { dueCacheMethods } from './store/due-cache';
 import { dueMarkMethods } from './store/due-marks';
 import { type EphemeralMethods, ephemeralMethods } from './store/ephemeral';
+import { forumListMethods } from './store/forum-lists';
 import { type HandoffMethods, handoffMethods } from './store/handoffs';
 import { inferredMethods } from './store/inferred';
 import { logMethods, purgeExpired } from './store/logs';
@@ -33,6 +38,16 @@ export interface D1Store
     SiteMethods,
     ConsoleCacheMethods {
   getSessionWithUser: SessionMethods['getSessionWithUser'];
+  // the D1 store always has the stored forum lists (Store leaves them optional for the local entry)
+  getForumLists: Required<ForumListMethods>['getForumLists'];
+  putForumLists: Required<ForumListMethods>['putForumLists'];
+  dropForumLists: Required<ForumListMethods>['dropForumLists'];
+  // and the stored due-list reads (statuses, announcement mentions)
+  getDueStatuses: Required<DueCacheMethods>['getDueStatuses'];
+  putDueStatuses: Required<DueCacheMethods>['putDueStatuses'];
+  invalidateDueStatus: Required<DueCacheMethods>['invalidateDueStatus'];
+  getAnnouncements: Required<DueCacheMethods>['getAnnouncements'];
+  putAnnouncements: Required<DueCacheMethods>['putAnnouncements'];
   purgeExpired(now: number): Promise<Record<string, number>>;
 }
 
@@ -44,8 +59,11 @@ export function createD1Store(db: D1Database): D1Store {
     ...actionMethods(db),
     ...uploadMethods(db),
     ...snapshotMethods(db),
+    ...courseListMethods(db),
     ...inferredMethods(db),
     ...dueMarkMethods(db),
+    ...forumListMethods(db),
+    ...dueCacheMethods(db),
     ...calendarMethods(db),
     ...mailMethods(db),
     ...mailAccessMethods(db),

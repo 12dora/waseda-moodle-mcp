@@ -7,8 +7,10 @@ import { isMidnight, isoJst, nowSec, toMs } from '../time';
 import type { DueItem, DueKind, DueList } from '../types';
 import { withKey } from './due-key';
 import { applyDueMarks, loadDueMarks } from './due-marks';
-import { resolveScope } from './scope';
+import { type CourseScope, resolveScope } from './scope';
+import { scopeIncluding } from './scope-refresh';
 import { attachSubmissions } from './submission';
+import { oldestStoredStatus } from './submission/status-cache';
 import type { WebStatusMode } from './submission/web-status';
 import { collectSweepItems } from './sweep';
 import { optionalPositiveInt } from './validate';
@@ -245,6 +247,8 @@ interface DueOptions {
   maxSubmissionChecks?: number;
   /** On the web channel, where every status read is a page: 'light' reads only a few (submission/web-status). */
   webStatus?: WebStatusMode;
+  /** Read every submission status live (default: a status read in the last 10 minutes is reused, status-cache.ts). */
+  refresh?: boolean;
 }
 
 function kindFilter(kinds: readonly DueKind[] | undefined): (i: DueItem) => boolean {
@@ -254,6 +258,15 @@ function kindFilter(kinds: readonly DueKind[] | undefined): (i: DueItem) => bool
 }
 
 const notSubmitted = (i: DueItem) => i.submission?.status !== 'submitted';
+
+/**
+ * The scope with cached syllabus terms only. An explicit course a stored course list does not know yet (enrolled since
+ * the copy was taken) reads the list live once, so its sweep is not skipped (the options stay those set here).
+ */
+async function dueScope(ctx: ServiceContext, courseId: number | undefined): Promise<CourseScope> {
+  const scope = await resolveScope(ctx, { syllabusLookup: false });
+  return courseId === undefined ? scope : scopeIncluding(ctx, [courseId]);
+}
 
 export async function getDueItems(ctx: ServiceContext, opts: DueOptions = {}): Promise<DueList> {
   const courseId = optionalPositiveInt(opts.courseId, 'course_id');
@@ -268,7 +281,7 @@ export async function getDueItems(ctx: ServiceContext, opts: DueOptions = {}): P
   // subrequest cap with the Moodle reads
   const [{ events, truncated }, scope] = await Promise.all([
     collectEvents(pageFetcher(api, { from, to }, courseId)),
-    resolveScope(ctx, { syllabusLookup: false }),
+    dueScope(ctx, courseId),
   ]);
   const scoped = courseId === undefined ? events : events.filter((e) => e.course?.id === courseId);
   // the calendar is authoritative: items of courses outside the scope are listed apart, never dropped
@@ -293,7 +306,9 @@ export async function getDueItems(ctx: ServiceContext, opts: DueOptions = {}): P
   const statuses = await attachSubmissions(ctx, [...listed, ...others], {
     maxSubmissionChecks: opts.maxSubmissionChecks,
     webStatus: opts.webStatus,
+    stored: { refresh: opts.refresh === true },
   });
+  const statusesAt = oldestStoredStatus(ctx, statuses);
   // "done" counts as submitted (so include_submitted=false drops it too); "not mine" stays, flagged: each surface
   // decides whether to list it (the console shows it to undo, the MCP tool and the feed hide it)
   const checked = applyDueMarks(statuses, await marks);
@@ -313,5 +328,6 @@ export async function getDueItems(ctx: ServiceContext, opts: DueOptions = {}): P
     otherCourses: checked.slice(listed.length).filter(keep),
     sweep: sweep.stats,
     truncated,
+    ...(statusesAt === null ? {} : { statusesAt: isoJst(statusesAt) }),
   };
 }

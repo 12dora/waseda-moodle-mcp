@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_TEXT_CHARS } from '../../src/core/mcp/render/common';
 import { renderDueList } from '../../src/core/mcp/render/due';
+import { renderDueByCourse } from '../../src/core/mcp/render/due-course';
 import { withKey } from '../../src/core/services/due-key';
 import type { DueItem, DueList, DueSubmission } from '../../src/core/types';
 
@@ -600,5 +601,18 @@ describe('renderDueList budget order', () => {
     expect(t.indexOf('Day after')).toBeGreaterThan(t.indexOf('## Later'));
     expect(t).toContain('## Next 7 days (1)');
     expect(t).toContain('due 2026-10-21 Wed 24:00');
+  });
+});
+
+describe('status time (reused submission statuses)', () => {
+  const NOTE = 'Statuses as of 21:40 (reused up to 10 min; refresh=true reads them again).';
+
+  it('states the oldest reused status time in both layouts, and nothing when every status was read live', () => {
+    const items = [due({ submission: progress({ status: 'none' }) })];
+    const reused = dueList(items, { statusesAt: '2026-10-14T21:40:00+09:00' });
+    expect(renderDueList(reused)).toContain(NOTE);
+    expect(renderDueByCourse(reused)).toContain(NOTE);
+    expect(renderDueList(dueList(items))).not.toContain('Statuses as of');
+    expect(renderDueByCourse(dueList(items))).not.toContain('Statuses as of');
   });
 });

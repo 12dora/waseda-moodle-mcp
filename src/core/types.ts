@@ -102,6 +102,7 @@ export interface Section {
 export interface CourseOutline {
   course: Course;
   sections: Section[];
+  asOf?: IsoJst; // served from the stored snapshot: when it was last checked against Moodle (absent = read live)
 }
 
 export interface SearchHit {
@@ -180,6 +181,8 @@ export interface DueList {
   otherCourses: DueItem[]; // calendar items of enrolled courses outside the scope
   sweep: { checked: number; stale: number; checkedAt: IsoJst | null }; // course-content sweep coverage
   truncated: boolean; // more events existed than the paging budget allowed
+  /** When the oldest reused submission status was read (status-cache.ts); absent = every status was read live. */
+  statusesAt?: IsoJst;
 }
 
 export interface CourseUpdate {

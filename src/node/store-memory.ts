@@ -28,6 +28,7 @@ import {
   type UploadedDraftFile,
   type UserSettings,
 } from '../core/types';
+import { MemoryCourseLists } from './course-lists-memory';
 import { MemoryDueMarks } from './due-marks-memory';
 import { type PersistedState, restoredSettings, StateFile } from './state-file';
 import { WorkerOnlyMethods } from './store-worker-only';
@@ -63,6 +64,7 @@ export class MemoryStore extends WorkerOnlyMethods implements Store {
   private readonly syllabusCache = new Map<string, { json: string; fetchedAt: number }>();
   private readonly inferredSchedules = new Map<string, InferredSchedule>(); // `${userId}:${courseId}`
   private readonly dueMarks = new MemoryDueMarks(() => this.persist());
+  private readonly courseLists = new MemoryCourseLists(); // not persisted: a restart reads Moodle again
   private readonly sweptAt = new Map<number, number>(); // not persisted: a restart sweeps everyone again
   private auditRows: AuditRow[] = [];
   private nextUserId = 1;
@@ -71,6 +73,9 @@ export class MemoryStore extends WorkerOnlyMethods implements Store {
   readonly listDueMarks = async (userId: number): Promise<DueMark[]> => this.dueMarks.list(userId);
   readonly putDueMark = async (userId: number, mark: DueMark): Promise<void> => this.dueMarks.put(userId, mark);
   readonly deleteDueMark = async (userId: number, key: string): Promise<boolean> => this.dueMarks.delete(userId, key);
+  readonly getCourseList = async (userId: number) => this.courseLists.get(userId);
+  readonly putCourseList: Store['putCourseList'] = async (userId, parts) => this.courseLists.put(userId, parts);
+  readonly deleteCourseList = async (userId: number) => this.courseLists.delete(userId);
 
   constructor(opts: MemoryStoreOptions = {}) {
     super();
@@ -175,6 +180,7 @@ export class MemoryStore extends WorkerOnlyMethods implements Store {
     }
     for (const k of this.inferredSchedules.keys()) if (k.startsWith(`${userId}:`)) this.inferredSchedules.delete(k);
     this.dueMarks.dropUser(userId);
+    this.courseLists.delete(userId);
     this.auditRows = this.auditRows.filter((r) => r.userId !== userId);
     this.persist();
   }

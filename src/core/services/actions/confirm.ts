@@ -17,6 +17,8 @@ import { MOODLE_URL } from '../../moodle/launch';
 import { settleChannel } from '../../moodle/web/channel';
 import { isoJst, nowMs } from '../../time';
 import type { ActionKind, ActionRecord, ActionResult, ActionStatus } from '../../types';
+import { dropForumListsAfter } from '../forum-lists';
+import { dropStatusesAfter } from '../submission/status-cache';
 import { executeCalendarEventCreate, executeCalendarEventDelete, executeCalendarEventEdit } from './calendar';
 import { executeCompletion } from './completion';
 import { executeForumDiscussion, executeForumReply } from './forum';
@@ -268,6 +270,12 @@ function clientMissing(kind: ActionKind, e: unknown): boolean {
   return isMailKind(kind) && e instanceof NotFound;
 }
 
+/** Stored reads the write may have changed: discussion lists (forum-lists.ts) and due statuses (status-cache.ts). */
+async function dropCachesAfter(ctx: ServiceContext, row: ActionRow): Promise<void> {
+  await dropForumListsAfter(ctx, row.kind);
+  await dropStatusesAfter(ctx, row.kind, row.payload);
+}
+
 async function runAction(ctx: ServiceContext, row: ActionRow, via: Via): Promise<ActionResult> {
   let executor: Executor;
   try {
@@ -288,8 +296,10 @@ async function runAction(ctx: ServiceContext, row: ActionRow, via: Via): Promise
     // have gone through (the write ran out of time, or a read after it failed). A Gmail 404 fails definitely.
     const written = executor.writes() > before;
     if (notSent(e, written)) return handBack(ctx, row.id, e);
+    if (written) await dropCachesAfter(ctx, row); // it may have gone through
     return failAction(ctx, row, via, failMessage(ctx, row, e, written));
   }
+  await dropCachesAfter(ctx, row);
   await recordOutcome(ctx, row.id, { status: 'executed', executedAt: nowMs(), result: encodeResult(outcome) });
   await auditSafe(ctx, 'action:execute', { id: row.id, kind: row.kind, status: 'executed' }, via);
   await supersedeRivals(ctx, row, via);

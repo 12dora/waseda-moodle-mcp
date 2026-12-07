@@ -2,13 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InvocationBudget } from '../../src/core/budget';
 import type { CredentialPatch, ServiceContext } from '../../src/core/context';
 import { NeedsReconnect } from '../../src/core/errors';
+import { CRON_LIST_MAX_AGE_MS } from '../../src/core/services/course-list';
 import { resolveScope } from '../../src/core/services/scope';
+import { CRON_ANNOUNCE_CALLS, sweepAnnouncements } from '../../src/core/services/sweep/announce-store';
 import { CRON_MAX_AGE_MS, refreshSnapshots } from '../../src/core/services/sweep/refresh';
 import { getRuntime } from '../../src/worker/context';
 import type { Env } from '../../src/worker/env';
+import { meterD1 } from '../../src/worker/metered-d1';
 import { resetSiteFlagMemory } from '../../src/worker/site-flag';
 import { createD1Store, type D1Store } from '../../src/worker/store-d1';
-import { runCourseSweep, SWEEP_CALL_BUDGET, SWEEP_MAX_USERS } from '../../src/worker/sweep-cron';
+import { runCourseSweep, SWEEP_CALL_BUDGET, SWEEP_MAX_USERS, SWEEP_START_QUERIES } from '../../src/worker/sweep-cron';
 import { createTestD1 } from '../helpers/d1-sqlite';
 import { MemoryKV } from '../helpers/memory-kv';
 import { course } from '../services/sweep/helpers';
@@ -18,6 +21,11 @@ vi.mock('../../src/core/services/sweep/refresh', async (importOriginal) => ({
   refreshSnapshots: vi.fn(),
 }));
 vi.mock('../../src/core/services/scope', () => ({ resolveScope: vi.fn() }));
+// the announcement part has its own tests (services/sweep/announce-store.test.ts); here only its place in the run
+vi.mock('../../src/core/services/sweep/announce-store', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/core/services/sweep/announce-store')>()),
+  sweepAnnouncements: vi.fn(),
+}));
 
 const MASTER_KEY = btoa(String.fromCharCode(...new Uint8Array(32).map((_, i) => i + 3)));
 const STATS = { checked: 0, stale: 0, checkedAt: null };
@@ -84,6 +92,7 @@ beforeEach(async () => {
     }),
   );
   vi.mocked(resolveScope).mockReset().mockResolvedValue(autoScope(COURSE));
+  vi.mocked(sweepAnnouncements).mockReset().mockResolvedValue(undefined);
   vi.mocked(refreshSnapshots)
     .mockReset()
     .mockImplementation(async (ctx, _courses, opts) => {
@@ -134,7 +143,12 @@ describe('runCourseSweep', () => {
   it('resolves the scope without syllabus fetches or the calendar call, before the sweep uses it', async () => {
     await addUser(1001);
     await runCourseSweep(env);
-    expect(resolveScope).toHaveBeenCalledWith(seen[0], { syllabusLookup: false, calendarSignal: false });
+    // the cron re-reads (and stores) a course list copy older than 30 min: the next hour's tools find it fresh
+    expect(resolveScope).toHaveBeenCalledWith(seen[0], {
+      syllabusLookup: false,
+      calendarSignal: false,
+      listMaxAgeMs: CRON_LIST_MAX_AGE_MS,
+    });
     expect(vi.mocked(resolveScope).mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(refreshSnapshots).mock.invocationCallOrder[0] ?? 0,
     );
@@ -228,8 +242,12 @@ describe('runCourseSweep', () => {
     // user 1: 20; user 2 would start with 5 left -> below the per-user minimum
     expect(summary).toEqual({ swept: 1, skipped: 0, failed: 0, calls: 20 });
     expect(budget.moodle).toBe(5); // the clients charged the shared budget
-    const dry = new InvocationBudget(44, 5); // too few D1 queries left for a user
-    expect(await runCourseSweep(env, undefined, dry)).toEqual({ swept: 0, skipped: 0, failed: 0, calls: 0 });
+    // too few D1 queries left for a user: the listing plus MIN_QUERIES_PER_USER (16 since PA + PD) is one more
+    const dry = new InvocationBudget(44, SWEEP_START_QUERIES - 1);
+    expect(SWEEP_START_QUERIES).toBe(17);
+    const metered = { ...env, DB: meterD1(env.DB, dry) }; // as in runScheduled: the listing is charged too
+    expect(await runCourseSweep(metered, undefined, dry)).toEqual({ swept: 0, skipped: 0, failed: 0, calls: 0 });
+    expect(dry.queries).toBe(SWEEP_START_QUERIES - 1); // not even the user listing ran
   });
 
   it('does nothing when no user has a usable credential', async () => {
@@ -301,6 +319,33 @@ describe('runCourseSweep', () => {
     await store.setScopeCourseIds(u.id, [99]);
     await runCourseSweep(env);
     expect(vi.mocked(refreshSnapshots).mock.calls[0]?.[1].map((c) => c.id)).toEqual([1]);
+  });
+
+  it('reads announcements after the refresh, with its snapshots and what the budget still allows', async () => {
+    await addUser(1001);
+    const snaps = new Map([[1, { v: 1 as const, s: [], x: [] }]]);
+    vi.mocked(refreshSnapshots).mockImplementationOnce(async (ctx) => {
+      const api = await ctx.moodle();
+      for (let i = 0; i < 40; i++) await api.call('core_webservice_get_site_info', { i });
+      return { snapshots: snaps, stats: STATS, refreshed: 0, large: 0 };
+    });
+    await runCourseSweep(env);
+    // 44 - 40 spent: fewer calls than a full announcement read
+    expect(sweepAnnouncements).toHaveBeenCalledWith(expect.anything(), [COURSE], {
+      snapshots: snaps,
+      maxCalls: 4,
+    });
+    expect(CRON_ANNOUNCE_CALLS).toBe(8);
+  });
+
+  it('gives the announcements at most CRON_ANNOUNCE_CALLS and none for an empty scope', async () => {
+    await addUser(1001);
+    await runCourseSweep(env);
+    expect(vi.mocked(sweepAnnouncements).mock.calls[0]?.[2]).toMatchObject({ maxCalls: CRON_ANNOUNCE_CALLS });
+    vi.mocked(sweepAnnouncements).mockClear();
+    vi.mocked(resolveScope).mockResolvedValue({ mode: 'auto', mine: new Set(), courses: [] });
+    await runCourseSweep(env);
+    expect(sweepAnnouncements).not.toHaveBeenCalled();
   });
 
   it('refreshes nothing for an empty scope but still counts the user as swept', async () => {

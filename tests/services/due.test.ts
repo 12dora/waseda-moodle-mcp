@@ -3,6 +3,7 @@ import { InvalidInput, MoodleError } from '../../src/core/errors';
 import type { RawActionEvent } from '../../src/core/services/due';
 import { dueKind, getDueItems, mergeDueEvents, parseCmid } from '../../src/core/services/due';
 import { attachSubmissions } from '../../src/core/services/submission';
+import { oldestStoredStatus } from '../../src/core/services/submission/status-cache';
 import { collectSweepItems } from '../../src/core/services/sweep';
 import type { DueItem } from '../../src/core/types';
 import eventsFixture from '../fixtures/be2/action_events.json';
@@ -11,6 +12,7 @@ import { makeFakeContext } from '../helpers/fake-context';
 
 vi.mock('../../src/core/services/sweep', () => ({ collectSweepItems: vi.fn() }));
 vi.mock('../../src/core/services/submission', () => ({ attachSubmissions: vi.fn() }));
+vi.mock('../../src/core/services/submission/status-cache', () => ({ oldestStoredStatus: vi.fn(() => null) }));
 
 const TIMELINE = 'core_course_get_enrolled_courses_by_timeline_classification';
 const ENROL = 'core_enrol_get_users_courses';
@@ -391,9 +393,31 @@ describe('getDueItems', () => {
       responses: { [GLOBAL]: { events: [] }, ...SCOPE_RESPONSES },
     });
     await getDueItems(ctx, { maxSubmissionChecks: 150 });
-    expect(vi.mocked(attachSubmissions).mock.calls[0]?.[2]).toEqual({ maxSubmissionChecks: 150 });
+    expect(vi.mocked(attachSubmissions).mock.calls[0]?.[2]).toEqual({
+      maxSubmissionChecks: 150,
+      stored: { refresh: false },
+    });
     await getDueItems(ctx);
-    expect(vi.mocked(attachSubmissions).mock.calls[1]?.[2]).toEqual({ maxSubmissionChecks: undefined });
+    expect(vi.mocked(attachSubmissions).mock.calls[1]?.[2]).toEqual({
+      maxSubmissionChecks: undefined,
+      stored: { refresh: false },
+    });
+  });
+
+  it('uses the stored statuses unless refresh is set; all live = no status time in the list', async () => {
+    const { ctx } = makeFakeContext({
+      responses: { [GLOBAL]: { events: [] }, ...SCOPE_RESPONSES },
+    });
+    const list = await getDueItems(ctx, { refresh: true });
+    expect(vi.mocked(attachSubmissions).mock.calls[0]?.[2]).toMatchObject({ stored: { refresh: true } });
+    expect(list).not.toHaveProperty('statusesAt');
+  });
+
+  it('states when the oldest reused status was read (JST)', async () => {
+    const { ctx } = makeFakeContext({ responses: { [GLOBAL]: { events: [] }, ...SCOPE_RESPONSES } });
+    vi.mocked(oldestStoredStatus).mockReturnValueOnce(Date.parse('2026-10-14T12:40:00Z'));
+    const list = await getDueItems(ctx);
+    expect(list.statusesAt).toBe('2026-10-14T21:40:00+09:00');
   });
 
   describe('filters', () => {
@@ -539,6 +563,26 @@ describe('getDueItems', () => {
     expect([...(vi.mocked(collectSweepItems).mock.calls[0]?.[1].mine ?? [])]).toEqual([101]);
     // a one-course call must not replace the scope the cron remembers
     expect(vi.mocked(collectSweepItems).mock.calls[0]?.[3].rememberScope).toBe(false);
+  });
+
+  it('reads the course list live once for an explicit course the stored copy does not know yet (enrolled since)', async () => {
+    const t = makeFakeContext({ responses: { [BY_COURSE]: eventsFixture, ...SCOPE_RESPONSES }, courseLists: true });
+    const known = timeline.courses.filter((c) => c.id !== 101);
+    t.state.courseLists.set(t.ctx.user.id, {
+      courses: JSON.stringify(known.map((c) => ({ id: c.id, fullname: c.fullname, shortname: c.shortname }))),
+      coursesAt: Date.now() - 10 * 60_000,
+      access: JSON.stringify(known.map((c) => [c.id, NOW_SEC - DAY])),
+      accessAt: Date.now() - 10 * 60_000,
+    });
+    await getDueItems(t.ctx, { courseId: 101 });
+    expect(calls(t.api, TIMELINE)).toHaveLength(1);
+    const swept = vi.mocked(collectSweepItems).mock.calls[0]?.[1];
+    expect(swept?.courses.some((c) => c.id === 101)).toBe(true);
+    expect([...(swept?.mine ?? [])]).toEqual([101]);
+    // a known course costs no list read
+    vi.mocked(collectSweepItems).mockClear();
+    await getDueItems({ ...t.ctx }, { courseId: known[0]?.id });
+    expect(calls(t.api, TIMELINE)).toHaveLength(1);
   });
 
   it('falls back to the global feed (filtered) when the per-course function is unavailable', async () => {

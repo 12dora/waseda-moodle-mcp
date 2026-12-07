@@ -6,12 +6,17 @@
  * (cached rows only). The courses are the cron's own cheap scope plus, in auto mode, the ones the last interactive
  * call used. Users whose web session is busy (a request ran out of time) or was just used by a console or MCP request
  * are left for a later run: Moodle serialises one session's requests, and the sweep would queue behind the user's own.
+ * The scope's course list calls double as the refresh of the user's stored course list (services/course-list.ts).
+ * Then the announcements of courses never read, read 24 h ago, or whose news forum the snapshot shows changed since
+ * (sweep/announce-store.ts: at most 4 forums, subjects only, never marking anything read) are read and stored.
  */
 
 import { InvocationBudget } from '../core/budget';
 import type { MoodleApi, ServiceContext, Store, UserRow } from '../core/context';
 import { BudgetExceeded, MoodleBusy, NeedsReconnect } from '../core/errors';
+import { CRON_LIST_MAX_AGE_MS } from '../core/services/course-list';
 import { type CourseScope, resolveScope } from '../core/services/scope';
+import { CRON_ANNOUNCE_CALLS, sweepAnnouncements } from '../core/services/sweep/announce-store';
 import { CRON_MAX_AGE_MS, refreshSnapshots } from '../core/services/sweep/refresh';
 import type { Course } from '../core/types';
 import { buildServiceContext, getRuntime, SESSION_USE_STAMP_MS, type WaitUntil } from './context';
@@ -32,8 +37,13 @@ export const SWEEP_CALL_BUDGET = 44;
 export const SCHEDULED_QUERY_BUDGET = 45;
 /** A user is not started with fewer calls than this left (a full refetch plus its update checks). */
 const MIN_CALLS_PER_USER = 6;
-/** Nor with fewer D1 queries (stamp, snapshots, caches, writes); running dry mid-user ends the run cleanly. */
-const MIN_QUERIES_PER_USER = 12;
+/**
+ * Nor with fewer D1 queries (stamp, course list read + write, snapshots, caches, writes, announcement copies read +
+ * write); running dry mid-user ends the run cleanly.
+ */
+const MIN_QUERIES_PER_USER = 16;
+/** D1 queries the sweep needs to start one user: the user listing plus MIN_QUERIES_PER_USER. */
+export const SWEEP_START_QUERIES = 1 + MIN_QUERIES_PER_USER;
 /** Moodle calls one user's refresh may spend, after the scope calls. */
 const REFRESH_CALLS_PER_USER = 12;
 const SWEEP_SOURCE = 'Scheduled sweep';
@@ -100,11 +110,17 @@ async function sweepUser(
       },
     };
     // The cron fetches nothing public (syllabus rows come from the cache only) and skips the calendar signal, so a run
-    // stays within its Moodle-call budget.
-    const scope = await resolveScope(ctx, { syllabusLookup: false, calendarSignal: false });
+    // stays within its Moodle-call budget. Its scope calls (timeline + lastaccess, charged to the invocation budget
+    // like every request of this client) also keep the user's stored course list fresh: a copy older than
+    // CRON_LIST_MAX_AGE_MS is read again and stored, a younger one saves both calls.
+    const scope = await resolveScope(ctx, {
+      syllabusLookup: false,
+      calendarSignal: false,
+      listMaxAgeMs: CRON_LIST_MAX_AGE_MS,
+    });
     const targets = cronCourses(scope, user);
     if (targets.length === 0) return { outcome: 'swept', calls: spent(), large: 0 };
-    const { large } = await refreshSnapshots(ctx, targets, {
+    const { large, snapshots } = await refreshSnapshots(ctx, targets, {
       maxCalls: Math.min(REFRESH_CALLS_PER_USER, maxCalls - spent()),
       maxFull: SWEEP_MAX_REFRESH,
       maxLarge: allowance.maxLarge,
@@ -112,6 +128,11 @@ async function sweepUser(
       rememberScope: false,
       unknownIsLarge: true, // a never-fetched course may be large too: it takes the large slot
       tally,
+    });
+    // announcements of new, 24-h-old or changed forums (cronShouldRead), with what the invocation still allows
+    await sweepAnnouncements(ctx, targets, {
+      snapshots,
+      maxCalls: Math.min(CRON_ANNOUNCE_CALLS, allowance.budget.moodle),
     });
     return { outcome: 'swept', calls: spent(), large };
   } catch (e) {
@@ -145,7 +166,7 @@ export async function runCourseSweep(
 ): Promise<SweepRunSummary> {
   const summary: SweepRunSummary = { swept: 0, skipped: 0, failed: 0, calls: 0 };
   let largeLeft = SWEEP_MAX_LARGE; // one budget for the whole invocation, not per user
-  if (!budget.fits(MIN_CALLS_PER_USER, MIN_QUERIES_PER_USER)) return summary;
+  if (!budget.fits(MIN_CALLS_PER_USER, SWEEP_START_QUERIES)) return summary; // the listing + one user
   const { store } = await getRuntime(env);
   const now = Date.now();
   // busy sessions and sessions in use are left out (not stamped: they stay first in line for the next run)

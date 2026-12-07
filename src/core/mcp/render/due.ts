@@ -328,6 +328,9 @@ function dueFooter(list: DueList): string[] {
     const at = sweep.checkedAt ? `, last check ${fmt(sweep.checkedAt)}` : '';
     lines.push(`Course pages checked: ${sweep.checked}${stale}${at}.`);
   }
+  if (list.statusesAt) {
+    lines.push(`Statuses as of ${list.statusesAt.slice(11, 16)} (reused up to 10 min; refresh=true reads them again).`);
+  }
   if (otherCount > 0) {
     lines.push(
       `${plural(otherCount, 'calendar deadline')} in enrolled courses outside your selection ${otherCount === 1 ? 'is' : 'are'} listed under "Other enrolled courses"; if one of those courses matters, add it with set_my_courses.`,

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MoodleError } from '../../../src/core/errors';
-import { announcementItems } from '../../../src/core/services/sweep/announcements';
+import { readAnnouncements } from '../../../src/core/services/sweep/announcements';
 import { textDeadlineItems } from '../../../src/core/services/sweep/extract-activities';
 import { findDeadlines } from '../../../src/core/services/sweep/extract-text';
 import { refreshSnapshots } from '../../../src/core/services/sweep/refresh';
@@ -239,7 +239,7 @@ describe('announcement rotation', () => {
       mod_forum_get_forums_by_courses: () => cs.map((c) => ({ id: c.id, course: c.id, cmid: c.id, type: 'news' })),
       mod_forum_get_forum_discussions: () => ({ discussions: [] }),
     });
-    await announcementItems(await f.ctx.moodle(), cs, { now, maxCalls: 5 });
+    await readAnnouncements(await f.ctx.moodle(), cs, { now, maxCalls: 5 });
     return f.calls.filter((c) => c.fn === 'mod_forum_get_forum_discussions').map((c) => c.params.forumid);
   };
 
@@ -269,7 +269,7 @@ describe('announcement rotation', () => {
       mod_forum_get_forums_by_courses: () => few.map((c) => ({ id: c.id, course: c.id, cmid: c.id, type: 'news' })),
       mod_forum_get_forum_discussions: () => ({ discussions: [] }),
     });
-    await announcementItems(await f.ctx.moodle(), few, { now: NOW_MS, maxCalls: 5 });
+    await readAnnouncements(await f.ctx.moodle(), few, { now: NOW_MS, maxCalls: 5 });
     expect(f.calls.filter((c) => c.fn === 'mod_forum_get_forum_discussions')).toHaveLength(3);
   });
 });

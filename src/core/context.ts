@@ -3,6 +3,8 @@
  * (memory) provide implementations.
  */
 
+import type { DueCacheMethods } from './due-cache-store';
+import type { ForumListMethods } from './forum-list-store';
 import type { MailAccessMethods } from './mail/access';
 import type { WebSession } from './moodle/web/types';
 import type {
@@ -238,6 +240,20 @@ export interface CourseSnapshotRow {
   checkedAt: number; // last update check (core_course_get_updates_since) or fetch
 }
 
+/** One part of a stored course list: its JSON and when Moodle answered it (epoch ms). */
+export interface CourseListPart {
+  json: string;
+  at: number;
+}
+
+/** A user's stored course list (services/course-list.ts, migration 0020); a part is null until first stored. */
+export interface CourseListRow {
+  courses: string | null; // JSON: the timeline courses, trimmed to the fields the scope reads
+  coursesAt: number | null;
+  access: string | null; // JSON: [[courseId, lastaccess unix s], …]
+  accessAt: number | null;
+}
+
 export interface AuditRow {
   id?: number;
   userId: number;
@@ -260,7 +276,7 @@ export interface CalendarFeedRow extends CalendarFeedInfo {
 }
 
 /** Persistence; the mail access approvals are declared in core/mail/access.ts. */
-export interface Store extends MailAccessMethods {
+export interface Store extends MailAccessMethods, ForumListMethods, DueCacheMethods {
   // users
   getUser(id: number): Promise<UserRow | null>;
   getUserByMoodleId(moodleUserId: number): Promise<UserRow | null>;
@@ -384,6 +400,11 @@ export interface Store extends MailAccessMethods {
   markSwept(userId: number, at: number): Promise<void>;
   /** Remembers the course ids an interactive call resolved as the scope; writes only when the list changed. */
   setScopeCourseIds(userId: number, ids: readonly number[]): Promise<void>;
+  // the enrolled-course list copy (services/course-list.ts): one row per user, deleted on connect
+  getCourseList(userId: number): Promise<CourseListRow | null>;
+  /** Stores the given parts; a part left out keeps its stored value. */
+  putCourseList(userId: number, parts: { courses?: CourseListPart; access?: CourseListPart }): Promise<void>;
+  deleteCourseList(userId: number): Promise<void>;
   // class times inferred from Moodle attendance sessions (per user; an entry with no slots means "looked, found none")
   getInferredSchedules(userId: number): Promise<Map<number, InferredSchedule>>;
   putInferredSchedules(userId: number, schedules: ReadonlyMap<number, InferredSchedule>): Promise<void>;

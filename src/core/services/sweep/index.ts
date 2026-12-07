@@ -4,8 +4,10 @@ import type { ServiceContext } from '../../context';
 import { InvalidInput, NotFound } from '../../errors';
 import { nowMs } from '../../time';
 import type { Course, CourseUpdate, DueItem, SearchHit } from '../../types';
-import { type CourseScope, resolveScope } from '../scope';
-import { ANNOUNCE_CALLS, announcementItems } from './announcements';
+import type { CourseScope } from '../scope';
+import { scopeIncluding } from '../scope-refresh';
+import { dueAnnouncements } from './announce-store';
+import { ANNOUNCE_CALLS } from './announcements';
 import { dropCoveredText } from './dedupe';
 import {
   inTextWindow,
@@ -80,8 +82,9 @@ function timely(items: readonly DueItem[], win: TextWindow): DueItem[] {
  * Text items are limited to `window`; ≤ 12 Moodle calls and ≤ 3 full refetches.
  * `calendar` is the given calendar list, where an undated item may have received the date its own module text mentions.
  * `rememberScope: false` (a one-course call) keeps the remembered cron scope untouched.
- * `cachedOnly` spends no Moodle call: the stored snapshots are used as they are (the cron keeps them fresh) and
- * announcements are skipped; the calendar feed builds this way so a poll never refreshes course content.
+ * Announcements come from their stored copies while those are at most 2 h old, the other courses are read live
+ * (announce-store.ts). `cachedOnly` spends no Moodle call: the stored snapshots and announcement copies are used as
+ * they are (the cron keeps them fresh); the calendar feed builds this way so a poll never refreshes course content.
  */
 export async function collectSweepItems(
   ctx: ServiceContext,
@@ -92,7 +95,6 @@ export async function collectSweepItems(
   const targets = inScope(scope);
   if (targets.length === 0) return { items: [], calendar: [...calendar], stats: NO_STATS };
   const now = nowMs();
-  const api = await ctx.moodle();
   const { rememberScope, cachedOnly, ...span } = window;
   const [refresh, announced] = await Promise.all([
     refreshSnapshots(ctx, targets, {
@@ -101,7 +103,7 @@ export async function collectSweepItems(
       maxLarge: MAX_LARGE,
       rememberScope: cachedOnly ? false : rememberScope,
     }),
-    announcementItems(api, targets, { now, maxCalls: cachedOnly ? 0 : ANNOUNCE_CALLS }),
+    dueAnnouncements(ctx, targets, { now, live: !cachedOnly }),
   ]);
   const win = { now, ...span };
   const found = extractAll(targets, refresh.snapshots, win);
@@ -123,7 +125,8 @@ export async function getCourseUpdates(
   ctx: ServiceContext,
   opts: { sinceDays?: number; courseId?: number } = {},
 ): Promise<{ updates: CourseUpdate[]; stats: SweepStats }> {
-  const targets = pickCourses(await resolveScope(ctx), opts.courseId);
+  const named = opts.courseId === undefined ? [] : [opts.courseId];
+  const targets = pickCourses(await scopeIncluding(ctx, named), opts.courseId);
   const sinceMs = nowMs() - clamp(opts.sinceDays, UPDATES_DEFAULT_DAYS, UPDATES_MAX_DAYS) * DAY_MS;
   const loaded = await refreshSnapshots(ctx, targets, {
     maxCalls: MAX_CALLS,

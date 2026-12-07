@@ -71,6 +71,12 @@ const getDueItemsTool = defineTool({
       .boolean()
       .describe('Also list items the user marked "not mine" (tagged). Default false.')
       .optional(),
+    refresh: z
+      .boolean()
+      .describe(
+        'Read every submission status from Moodle now. Default false: a status read in the last 10 minutes is reused (the footer says when).',
+      )
+      .optional(),
     group_by: z
       .enum(['date', 'course'])
       .describe(
@@ -87,6 +93,7 @@ const getDueItemsTool = defineTool({
       courseId: a.course_id,
       kinds: a.kinds,
       includeSubmitted: a.include_submitted,
+      refresh: a.refresh,
     });
     const list = a.include_hidden ? r : withoutNotMine(r);
     const hidden = r.items.length + r.otherCourses.length - list.items.length - list.otherCourses.length;
