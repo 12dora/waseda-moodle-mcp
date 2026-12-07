@@ -48,7 +48,8 @@ export interface D1Store
   invalidateDueStatus: Required<DueCacheMethods>['invalidateDueStatus'];
   getAnnouncements: Required<DueCacheMethods>['getAnnouncements'];
   putAnnouncements: Required<DueCacheMethods>['putAnnouncements'];
-  purgeExpired(now: number): Promise<Record<string, number>>;
+  /** Retention sweep of one purge group (index modulo the group count), or of all groups when none is given. */
+  purgeExpired(now: number, group?: number): Promise<Record<string, number>>;
 }
 
 export function createD1Store(db: D1Database): D1Store {
@@ -74,6 +75,6 @@ export function createD1Store(db: D1Database): D1Store {
     ...usageReportMethods(db),
     ...siteMethods(db),
     ...consoleCacheMethods(db),
-    purgeExpired: (now) => purgeExpired(db, now),
+    purgeExpired: (now, group) => purgeExpired(db, now, group),
   };
 }

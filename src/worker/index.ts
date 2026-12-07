@@ -18,6 +18,7 @@ import { mcpApiHandler } from './mcp';
 import { meterD1 } from './metered-d1';
 import { runRenewal } from './renew-cron';
 import { logRequest } from './request-log';
+import { PURGE_GROUP_COUNT } from './store/logs';
 import { createD1Store } from './store-d1';
 import { runCourseSweep, SCHEDULED_QUERY_BUDGET, SWEEP_CALL_BUDGET, SWEEP_START_QUERIES } from './sweep-cron';
 
@@ -25,13 +26,14 @@ const PURGE_CURSOR_KEY = 'purge-cursor';
 const ACCESS_TOKEN_TTL_SEC = 43_200; // 12 h: fewer refreshes = fewer KV writes (Free: 1000/day)
 const REFRESH_TOKEN_TTL_SEC = 7_776_000; // 90 d
 const PURGE_BATCH = 25;
-const PURGE_HOUR_UTC = 3;
-const PURGE_MINUTE_UTC = 17;
+const DAILY_HOUR_UTC = 3;
+const DAILY_MINUTE_UTC = 17;
+const HOUR_MS = 3_600_000;
 /** The night runs, 15–21 UTC (00–06 JST), only keep the Moodle web sessions alive: everything else runs 07–24 JST. */
 const NIGHT_UTC = { first: 15, last: 21 };
 /**
- * What the keepalive leaves for the course sweep on a daytime run: enough D1 queries to start one user (more would
- * starve the keepalive on the purge run, whose retention deletes take about 20 queries).
+ * What the keepalive leaves for the course sweep on a daytime run: enough D1 queries to start one user. The same on
+ * every run: the hourly retention group costs at most 3 queries, so the keepalive keeps about 45 - 3 - 17 of them.
  */
 const SWEEP_RESERVE = { moodle: 14, queries: SWEEP_START_QUERIES };
 
@@ -89,13 +91,28 @@ export function providerFor(env: Env): OAuthProvider<Env> {
   return p;
 }
 
-/** Daily maintenance: D1 retention, then one bounded sweep of the OAuth KV namespace (cursor persisted in KV). */
-async function runPurge(env: Env, now = Date.now()): Promise<void> {
+/**
+ * The retention group an hourly run purges: consecutive runs walk through the groups in turn, so any
+ * PURGE_GROUP_COUNT consecutive runs (at most 24 hours) cover them all.
+ */
+export function purgeGroupAt(scheduledTime: number): number {
+  return Math.floor(scheduledTime / HOUR_MS) % PURGE_GROUP_COUNT;
+}
+
+/** Hourly D1 retention: exactly one group (at most 3 queries), so the keepalive and the sweep keep their budget. */
+async function runPurgeGroup(env: Env, scheduledTime: number): Promise<void> {
   try {
-    await createD1Store(env.DB).purgeExpired(now);
+    await createD1Store(env.DB).purgeExpired(scheduledTime, purgeGroupAt(scheduledTime));
   } catch (e) {
     console.error('purge d1 failed:', e instanceof Error ? e.message : 'unknown');
   }
+}
+
+/**
+ * Daily: one bounded sweep of the OAuth KV namespace (cursor persisted in KV). It costs no D1 query; its KV operations
+ * are internal subrequests (own limit), not Moodle calls, so they do not draw on the invocation budget.
+ */
+async function runKvPurge(env: Env): Promise<void> {
   try {
     const cursor = (await env.OAUTH_KV.get(PURGE_CURSOR_KEY)) ?? undefined;
     const res = await providerFor(env).purgeExpiredData(env, { batchSize: PURGE_BATCH, cursor });
@@ -109,10 +126,10 @@ async function runPurge(env: Env, now = Date.now()): Promise<void> {
   }
 }
 
-/** The hourly cron (`17 * * * *`) also carries the daily purge, on its 03:17 UTC run only. */
-export function isPurgeRun(scheduledTime: number): boolean {
+/** The hourly cron (`17 * * * *`) also carries the daily jobs (OAuth KV purge, idle mail cleanup), on its 03:17 UTC run. */
+export function isDailyRun(scheduledTime: number): boolean {
   const at = new Date(scheduledTime);
-  return at.getUTCHours() === PURGE_HOUR_UTC && at.getUTCMinutes() === PURGE_MINUTE_UTC;
+  return at.getUTCHours() === DAILY_HOUR_UTC && at.getUTCMinutes() === DAILY_MINUTE_UTC;
 }
 
 /** Whether this run also sweeps courses (07–24 JST). */
@@ -122,16 +139,19 @@ function isDayRun(scheduledTime: number): boolean {
 }
 
 /**
- * One cron run: the purge and the idle mail cleanup when it is the daily slot, the session keepalive, then, on a day
- * run, the course sweep.
- * All three spend ONE invocation budget of Moodle requests and D1 queries (D1 is metered here), so the run stays
- * under the Free plan's per-invocation limits. Each part survives the others' failure.
+ * One cron run: one group of the D1 retention purge (every run), the OAuth KV purge and the idle mail cleanup when it
+ * is the daily slot, the session keepalive, then, on a day run, the course sweep.
+ * All of them spend ONE invocation budget of Moodle requests and D1 queries (D1 is metered here), so the run stays
+ * under the Free plan's per-invocation limits (50 subrequests, 50 D1 queries; the budget stops at 44 and 45). The
+ * retention group takes at most 3 queries; every run reserves the same for the sweep (SWEEP_RESERVE). Each part
+ * survives the others' failure.
  */
 export async function runScheduled(env: Env, scheduledTime: number, execCtx?: ExecutionContext): Promise<void> {
   const budget = new InvocationBudget(SWEEP_CALL_BUDGET, SCHEDULED_QUERY_BUDGET);
   const metered: Env = { ...env, DB: meterD1(env.DB, budget) };
-  if (isPurgeRun(scheduledTime)) {
-    await runPurge(metered);
+  await runPurgeGroup(metered, scheduledTime);
+  if (isDailyRun(scheduledTime)) {
+    await runKvPurge(metered);
     await runMailIdle(metered, budget);
   }
   const sweep = isDayRun(scheduledTime);

@@ -7,10 +7,17 @@ import { refreshSnapshots } from '../../src/core/services/sweep/refresh';
 import { resetRateLimitMemory } from '../../src/worker/auth';
 import { getRuntime } from '../../src/worker/context';
 import type { Env } from '../../src/worker/env';
-import worker, { buildProviderOptions, isPurgeRun, providerFor, runScheduled } from '../../src/worker/index';
+import worker, {
+  buildProviderOptions,
+  isDailyRun,
+  providerFor,
+  purgeGroupAt,
+  runScheduled,
+} from '../../src/worker/index';
 import { mcpApiHandler } from '../../src/worker/mcp';
 import { meterD1 } from '../../src/worker/metered-d1';
 import { resetSiteFlagMemory } from '../../src/worker/site-flag';
+import { PURGE_GROUP_COUNT } from '../../src/worker/store/logs';
 import { createD1Store, type D1Store } from '../../src/worker/store-d1';
 import { createTestD1 } from '../helpers/d1-sqlite';
 import { fakeMoodleSession, SESSKEY } from '../helpers/fake-moodle-session';
@@ -51,6 +58,7 @@ const MASTER_KEY = btoa(String.fromCharCode(...new Uint8Array(32).map((_, i) => 
 const SECRET = `wmm_${'Qw3rTy9uIo'.repeat(4)}`;
 
 let env: Env;
+let sqlite: ReturnType<typeof createTestD1>['sqlite'];
 let kv: MemoryKV;
 let store: D1Store;
 let userId: number;
@@ -72,7 +80,9 @@ beforeEach(async () => {
       refreshed: 0,
       large: 0,
     });
-  const { db } = createTestD1();
+  const test = createTestD1();
+  const { db } = test;
+  sqlite = test.sqlite;
   kv = new MemoryKV();
   // unique URL per test: the Worker caches one provider per PUBLIC_URL
   env = {
@@ -238,7 +248,7 @@ describe('resolveExternalToken (API keys)', () => {
 });
 
 describe('scheduled', () => {
-  const PURGE_TIME = Date.UTC(2026, 9, 15, 3, 17); // 03:17 UTC = 12:17 JST
+  const DAILY_TIME = Date.UTC(2026, 9, 15, 3, 17); // 03:17 UTC = 12:17 JST: the daily jobs run too
   const HOURLY_TIME = Date.UTC(2026, 9, 15, 4, 17);
   const controller = (scheduledTime: number) => ({ scheduledTime }) as ScheduledController;
   let moodle: ReturnType<typeof fakeMoodleSession>;
@@ -263,36 +273,95 @@ describe('scheduled', () => {
     });
   }
 
-  it('recognises only the 03:17 UTC run as the daily purge slot', () => {
-    expect(isPurgeRun(PURGE_TIME)).toBe(true);
-    expect(isPurgeRun(HOURLY_TIME)).toBe(false);
-    expect(isPurgeRun(Date.UTC(2026, 9, 15, 3, 16))).toBe(false);
-    expect(isPurgeRun(Date.UTC(2026, 9, 16, 3, 17))).toBe(true); // any day
+  /** The first hourly run (at :17) from `from` whose retention group is `group`. */
+  const timeOfGroup = (group: number, from = HOURLY_TIME): number => {
+    let time = from;
+    while (purgeGroupAt(time) !== group) time += 3_600_000;
+    return time;
+  };
+
+  it('recognises only the 03:17 UTC run as the daily slot', () => {
+    expect(isDailyRun(DAILY_TIME)).toBe(true);
+    expect(isDailyRun(HOURLY_TIME)).toBe(false);
+    expect(isDailyRun(Date.UTC(2026, 9, 15, 3, 16))).toBe(false);
+    expect(isDailyRun(Date.UTC(2026, 9, 16, 3, 17))).toBe(true); // any day
   });
 
-  it('runs D1 retention and persists the OAuth purge cursor between purge runs', async () => {
-    await store.audit({ userId, at: 1, actor: 'x', action: 'ancient', detail: null });
+  it('purges the OAuth KV namespace on the daily run and persists its cursor between runs', async () => {
     rec.purge.mockResolvedValueOnce({ done: false, cursor: 'c1' }).mockResolvedValueOnce({ done: true });
 
-    worker.scheduled(controller(PURGE_TIME), env, execCtx());
+    worker.scheduled(controller(DAILY_TIME), env, execCtx());
     await Promise.all(deferred);
     // The purge runs on the invocation's metered D1, with the rest of the env unchanged.
     const meteredEnv = { ...env, DB: expect.objectContaining({ prepare: expect.any(Function) }) };
     expect(rec.purge).toHaveBeenLastCalledWith(meteredEnv, { batchSize: 25, cursor: undefined });
     expect(rec.purge.mock.lastCall?.[0].DB).not.toBe(env.DB);
     expect(await kv.get(PURGE_CURSOR_KEY)).toBe('c1');
-    expect(await store.listAudit(userId, { limit: 10 })).toEqual([]);
 
-    await runScheduled(env, PURGE_TIME);
+    await runScheduled(env, DAILY_TIME);
     expect(rec.purge).toHaveBeenLastCalledWith(meteredEnv, { batchSize: 25, cursor: 'c1' });
     expect(await kv.get(PURGE_CURSOR_KEY)).toBeNull();
   });
 
-  it('does not purge on the other hourly runs', async () => {
-    await store.audit({ userId, at: 1, actor: 'x', action: 'ancient', detail: null });
+  it('does not purge the OAuth KV namespace on the other hourly runs', async () => {
     await runScheduled(env, HOURLY_TIME);
     expect(rec.purge).not.toHaveBeenCalled();
-    expect(await store.listAudit(userId, { limit: 10 })).toHaveLength(1);
+  });
+
+  it('walks the retention groups hour by hour: every group within any 24 consecutive runs', () => {
+    expect(PURGE_GROUP_COUNT).toBeLessThanOrEqual(24);
+    for (const start of [HOURLY_TIME, DAILY_TIME, Date.UTC(2026, 11, 31, 23, 17)]) {
+      const groups = Array.from({ length: 24 }, (_, h) => purgeGroupAt(start + h * 3_600_000));
+      expect(new Set(groups)).toEqual(new Set(Array.from({ length: PURGE_GROUP_COUNT }, (_, g) => g)));
+      for (let h = 1; h < 24; h++) expect(groups[h]).toBe(((groups[h - 1] as number) + 1) % PURGE_GROUP_COUNT);
+    }
+  });
+
+  it('runs exactly one retention group per run', async () => {
+    rec.purge.mockResolvedValue({ done: true }); // some of these runs are the daily slot
+    await store.audit({ userId, at: 1, actor: 'x', action: 'ancient', detail: null });
+    await store.createSession({
+      idHash: 'old',
+      userId,
+      createdAt: 1,
+      expiresAt: 2,
+      lastSeenAt: 1,
+      userAgent: null,
+    });
+    const rowsLeft = (): [number, number] => [
+      (sqlite.prepare('SELECT COUNT(*) AS n FROM audit').get() as { n: number }).n,
+      (sqlite.prepare('SELECT COUNT(*) AS n FROM sessions').get() as { n: number }).n,
+    ];
+    expect(rowsLeft()).toEqual([1, 1]);
+    // run every group's slot in turn: each removes only its own rows, and after a full cycle both are gone
+    const seen: [number, number][] = [];
+    for (let g = 0; g < PURGE_GROUP_COUNT; g++) {
+      await runScheduled(env, timeOfGroup(g), execCtx());
+      seen.push(rowsLeft());
+    }
+    expect(seen.at(-1)).toEqual([0, 0]);
+    expect(seen.some((r) => r[0] + r[1] === 1)).toBe(true); // the two tables sit in different groups
+  });
+
+  it('keeps going when the retention purge fails: the keepalive and the sweep still run', async () => {
+    moodle.state.mobileService = false; // the keepalive touches
+    await seedCredential();
+    await addSession(userId, 'MoodleSession=f1');
+    // only the retention deletes fail; every other query reaches the real D1
+    const flaky = {
+      prepare: (sql: string) => {
+        if (sql.startsWith('DELETE ')) throw new Error('D1 down');
+        return env.DB.prepare(sql);
+      },
+      batch: (stmts: D1PreparedStatement[]) => env.DB.batch(stmts),
+      exec: (sql: string) => env.DB.exec(sql),
+    } as unknown as D1Database;
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await expect(runScheduled({ ...env, DB: flaky }, timeOfGroup(1), execCtx())).resolves.toBeUndefined();
+    expect(spy).toHaveBeenCalledWith('purge d1 failed:', 'D1 down');
+    spy.mockRestore();
+    expect((await store.getCredential(userId))?.sessionOkAt).toBeGreaterThan(1); // keepalive visited the session
+    expect(refreshSnapshots).toHaveBeenCalledTimes(1); // and the sweep ran
   });
 
   it('sweeps on every run, with a purge failure not blocking the sweep', async () => {
@@ -303,7 +372,7 @@ describe('scheduled', () => {
 
     rec.purge.mockRejectedValue(new Error('kv down'));
     const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    await runScheduled(env, PURGE_TIME, execCtx());
+    await runScheduled(env, DAILY_TIME, execCtx());
     expect(refreshSnapshots).toHaveBeenCalledTimes(2);
     spy.mockRestore();
   });
@@ -326,19 +395,35 @@ describe('scheduled', () => {
     expect(refreshSnapshots).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps purge + keepalive + sweep within the per-invocation D1 query and subrequest limits', async () => {
+  it('keeps purge group + keepalive + sweep within the per-invocation limits on every hourly run of a day', async () => {
     for (let i = 0; i < 25; i++) {
       const u = await store.upsertUser({ moodleUserId: 5000 + i, fullname: `User ${i}`, lang: 'en' });
       await seedCredential(u.id, `h${i}`);
       await addSession(u.id, `MoodleSession=p${i}`);
     }
+    moodle.state.mobileService = false; // the keepalive touches (with the service on it goes through launch.php)
     rec.purge.mockResolvedValue({ done: true });
-    const counter = new InvocationBudget(10_000, 10_000); // only counts what the run really sends to D1
-    await runScheduled({ ...env, DB: meterD1(env.DB, counter) }, PURGE_TIME, execCtx());
-    await Promise.all(deferred);
-    expect(10_000 - counter.queries).toBeLessThanOrEqual(50);
-    expect(fetchSpy.mock.calls.length).toBeLessThanOrEqual(50);
-    expect(fetchSpy.mock.calls.length).toBeGreaterThan(1); // the keepalive visited sessions
+    const visitedByHour = new Map<number, number>();
+    for (let hour = 0; hour < 24; hour++) {
+      // every session is due again, so each run's keepalive is limited only by its budget
+      sqlite.exec('UPDATE credentials SET session_ok_at = 1, session_tried_at = NULL');
+      const fetchedBefore = fetchSpy.mock.calls.length;
+      const counter = new InvocationBudget(10_000, 10_000); // only counts what the run really sends to D1
+      await runScheduled({ ...env, DB: meterD1(env.DB, counter) }, Date.UTC(2026, 9, 15, hour, 17), execCtx());
+      await Promise.all(deferred);
+      expect(10_000 - counter.queries, `hour ${hour}`).toBeLessThanOrEqual(50);
+      expect(fetchSpy.mock.calls.length - fetchedBefore, `hour ${hour}`).toBeLessThanOrEqual(50);
+      const visited = sqlite.prepare('SELECT COUNT(*) AS n FROM credentials WHERE session_ok_at > 1').get() as {
+        n: number;
+      };
+      visitedByHour.set(hour, visited.n);
+    }
+    const sweepHours = [...visitedByHour].filter(([h]) => h < 15 || h > 21).map(([, n]) => n);
+    const nightHours = [...visitedByHour].filter(([h]) => h >= 15 && h <= 21).map(([, n]) => n);
+    // the keepalive gets its full share on every run, the daily slot (03:17 UTC) included
+    expect(Math.min(...sweepHours)).toBeGreaterThanOrEqual(15); // about 20 of the 25 sessions
+    expect(Math.max(...sweepHours) - Math.min(...sweepHours)).toBeLessThanOrEqual(2);
+    expect(Math.min(...nightHours)).toBeGreaterThanOrEqual(Math.max(...sweepHours)); // no sweep: nothing is reserved
     expect(refreshSnapshots).toHaveBeenCalled(); // and the sweep still had room
   });
 
@@ -353,7 +438,7 @@ describe('scheduled', () => {
 
   it('does not touch KV when there is nothing to remember', async () => {
     rec.purge.mockResolvedValue({ done: true });
-    await runScheduled(env, PURGE_TIME);
+    await runScheduled(env, DAILY_TIME);
     expect(kv.ops.put).toBe(0);
     expect(kv.ops.delete).toBe(0);
   });
@@ -361,7 +446,7 @@ describe('scheduled', () => {
   it('survives failures in either half', async () => {
     rec.purge.mockRejectedValue(new Error('kv down'));
     const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    await expect(runScheduled(env, PURGE_TIME)).resolves.toBeUndefined();
+    await expect(runScheduled(env, DAILY_TIME)).resolves.toBeUndefined();
     spy.mockRestore();
   });
 });

@@ -131,8 +131,9 @@ The runs from 07:17 to 23:17 JST then perform a course sweep with the Moodle cal
 with an active credential (never-swept users first, then least recently swept), at most 2 course refreshes
 per user and at most 44 Moodle calls per invocation. It stores compact course snapshots used by
 `get_due_items` and `get_course_updates`. The night runs (00:17 to 06:17 JST) only keep connections alive.
-The 03:17 UTC run additionally purges expired data in D1 (see [privacy.md](privacy.md)) and expired OAuth
-data in KV in small batches.
+Every run purges one group of expired data in D1 (see [privacy.md](privacy.md)): the groups take turns hour by
+hour, so each is purged several times a day. The 03:17 UTC run additionally purges expired OAuth data in KV in
+small batches and runs the idle mail cleanup.
 
 ## 8. Registration modes
 

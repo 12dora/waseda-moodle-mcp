@@ -46,7 +46,7 @@ Waseda Moodle MCP is unofficial and not affiliated with Waseda University.
 | Class times from Moodle | Timetable | Weekly class times derived from the attendance sessions of your courses in Moodle, when the syllabus gives none. Kept per user and refreshed weekly. |
 | Calendar subscription | Calendar apps (only if you turn it on) | A hash of your private calendar link (the link itself is not stored), the time of the last fetch, and the generated calendar (assignments & deadlines and classes) for up to 30 minutes. |
 | Rate-limit counters | Abuse protection | Keyed by IP address, user or token hash; short-lived. |
-| Usage statistics | To see how the service is used | Aggregate counts per day only: tool calls per tool with their failure class and response-time bucket, calls per AI client type and per hour of day, console page use, calendar feed fetches, outcomes of keeping Moodle connections alive and connection methods, and write actions per type by outcome. Also the number of active users per day, week and month, overall and by channel (AI clients, console), and how many users who signed up in a given week are still active 1, 2 and 4 weeks later (signup weeks are grouped so that each group has at least 3 users; smaller groups are not shown). The counts carry no user identifiers and are not linked to any account, so they remain after account deletion. Active users are de-duplicated within the same day, week or month using salted keys that are deleted at the first daily cleanup after that period ends. Visible to the operator only. |
+| Usage statistics | To see how the service is used | Aggregate counts per day only: tool calls per tool with their failure class and response-time bucket, calls per AI client type and per hour of day, console page use, calendar feed fetches, outcomes of keeping Moodle connections alive and connection methods, and write actions per type by outcome. Also the number of active users per day, week and month, overall and by channel (AI clients, console), and how many users who signed up in a given week are still active 1, 2 and 4 weeks later (signup weeks are grouped so that each group has at least 3 users; smaller groups are not shown). The counts carry no user identifiers and are not linked to any account, so they remain after account deletion. Active users are de-duplicated within the same day, week or month using salted keys that are deleted within a few hours after that period ends. Visible to the operator only. |
 | Landing page visits | To see how many people visit the introduction pages | Cloudflare Web Analytics on the public introduction pages (no cookies, no cross-site tracking), aggregated by Cloudflare. |
 
 ## What is never collected
@@ -58,7 +58,7 @@ Waseda Moodle MCP is unofficial and not affiliated with Waseda University.
 
 ## How long data is kept
 
-Expired data is purged daily.
+Expired data is purged continuously: the hourly maintenance run removes expired rows of one data group each hour, so they disappear within a few hours of their retention period ending.
 
 | Data | Retention |
 |---|---|
