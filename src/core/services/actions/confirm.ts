@@ -5,6 +5,7 @@ import {
   Forbidden,
   InvalidInput,
   MailUnavailable,
+  MoodleBusy,
   MoodleUnavailable,
   NeedsReconnect,
   NotFound,
@@ -233,11 +234,19 @@ async function handBack(ctx: ServiceContext, id: string, e: unknown): Promise<ne
   throw e;
 }
 
-/** `written` = a request that may have changed Moodle left before the failure. */
+/**
+ * `written` = a request that may have changed Moodle left before the failure. A busy session after a write means the
+ * write (or a request after it) ran out of time: Moodle keeps running it, so it may still go through.
+ */
 function isUncertain(e: unknown, written: boolean): boolean {
-  if (e instanceof MoodleUnavailable || (written && e instanceof NeedsReconnect)) return true;
+  if (e instanceof MoodleUnavailable) return true;
+  if (written && (e instanceof NeedsReconnect || e instanceof MoodleBusy)) return true;
   return e instanceof MailUnavailable && e.maybeSent;
 }
+
+/** Nothing was written: a busy session (still busy after the wait, or failing fast) leaves the action pending. */
+const notSent = (e: unknown, written: boolean): boolean =>
+  !written && (e instanceof NeedsReconnect || e instanceof MoodleBusy);
 
 /** " <url>" of the page to check, or ''. Kept after UNCERTAIN_MARK so the mark stays in the stored text. */
 function where(row: ActionRow): string {
@@ -264,8 +273,10 @@ async function runAction(ctx: ServiceContext, row: ActionRow, via: Via): Promise
   try {
     executor = await bindExecutor(ctx, row);
   } catch (e) {
-    // nothing was written yet: an unreachable Moodle (channel check) leaves the action pending, not uncertain
-    if (clientMissing(row.kind, e) || e instanceof MoodleUnavailable) return handBack(ctx, row.id, e);
+    // nothing was written yet: an unreachable or busy Moodle (client, channel check) leaves the action pending
+    if (clientMissing(row.kind, e) || e instanceof MoodleUnavailable || e instanceof MoodleBusy) {
+      return handBack(ctx, row.id, e);
+    }
     return failAction(ctx, row, via, failMessage(ctx, row, e));
   }
   const before = executor.writes();
@@ -273,10 +284,10 @@ async function runAction(ctx: ServiceContext, row: ActionRow, via: Via): Promise
   try {
     outcome = await executor.run();
   } catch (e) {
-    // a reconnect before anything that may write was sent hands the action back; after one, it may have gone
-    // through (a read after the write failed). A Gmail 404 (deleted thread) fails definitely.
+    // a reconnect or busy session before anything that may write was sent hands the action back; after one, it may
+    // have gone through (the write ran out of time, or a read after it failed). A Gmail 404 fails definitely.
     const written = executor.writes() > before;
-    if (e instanceof NeedsReconnect && !written) return handBack(ctx, row.id, e);
+    if (notSent(e, written)) return handBack(ctx, row.id, e);
     return failAction(ctx, row, via, failMessage(ctx, row, e, written));
   }
   await recordOutcome(ctx, row.id, { status: 'executed', executedAt: nowMs(), result: encodeResult(outcome) });

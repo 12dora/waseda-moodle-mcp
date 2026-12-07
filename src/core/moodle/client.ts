@@ -5,7 +5,7 @@
 
 import type { InvocationBudget } from '../budget';
 import type { CallHint, DraftUploadResult, MoodleApi, MoodleChannel } from '../context';
-import { BudgetExceeded, MoodleError, MoodleUnavailable, NeedsReconnect } from '../errors';
+import { BudgetExceeded, MoodleBusy, MoodleError, MoodleUnavailable, NeedsReconnect } from '../errors';
 import { MOODLE_URL } from './launch';
 import {
   encodeParams,
@@ -74,8 +74,12 @@ export const isWriteCall = (fn: string, params: Record<string, unknown>) =>
  */
 const isReadCall = (fn: string, params: Record<string, unknown>) => !isWriteCall(fn, params) && !ALLOCATE_FN.test(fn);
 
-/** Answers that prove a request changed nothing: Moodle refused the credential, or it never left (budget). */
-const neverRan = (e: unknown) => e instanceof NeedsReconnect || e instanceof BudgetExceeded;
+/**
+ * Answers that prove a request changed nothing: Moodle refused the credential, or it never left (budget, or refused
+ * before sending while the web session is busy).
+ */
+const neverRan = (e: unknown) =>
+  e instanceof NeedsReconnect || e instanceof BudgetExceeded || (e instanceof MoodleBusy && !e.sent);
 
 /**
  * Runs one request that may write and calls `sent` once it may have changed Moodle: after any answer or failure but

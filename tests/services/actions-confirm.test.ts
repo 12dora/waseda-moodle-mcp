@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { MoodleChannel } from '../../src/core/context';
-import { NeedsReconnect } from '../../src/core/errors';
+import { MoodleBusy, NeedsReconnect } from '../../src/core/errors';
+import { WebMoodleClient } from '../../src/core/moodle/web/client';
 import { confirmAction } from '../../src/core/services/actions/confirm';
 import { savePreview } from '../../src/core/services/actions/shared';
 import { UNCERTAIN_MARK } from '../../src/core/services/actions/target';
@@ -80,5 +81,89 @@ describe('confirmAction: a reconnect during execute', () => {
     });
     await expect(confirmAction(t.ctx, p.actionId, 'mcp')).rejects.toBeInstanceOf(NeedsReconnect);
     expect(t.state.actions.get(p.actionId)?.status).toBe('pending');
+  });
+});
+
+describe('confirmAction: a busy Moodle web session', () => {
+  const busy = () => new MoodleBusy(Date.now() + 120_000);
+
+  it('still busy after the wait for the client: handed back, still pending', async () => {
+    const { t, prepare } = setup('web');
+    const p = await prepare();
+    const ctx = { ...t.ctx, moodle: () => Promise.reject(busy()) };
+    await expect(confirmAction(ctx, p.actionId, 'mcp')).rejects.toBeInstanceOf(MoodleBusy);
+    expect(t.state.actions.get(p.actionId)?.status).toBe('pending');
+  });
+
+  it('failing fast before anything was written: handed back, still pending', async () => {
+    const { t, prepare } = setup('web');
+    const p = await prepare();
+    t.api.set(COMPLETE, () => {
+      throw busy();
+    });
+    await expect(confirmAction(t.ctx, p.actionId, 'mcp')).rejects.toBeInstanceOf(MoodleBusy);
+    expect(t.state.actions.get(p.actionId)?.status).toBe('pending');
+  });
+
+  it('the write ran out of time: failed as uncertain (no retry advice), rivals superseded', async () => {
+    const { t, state, prepare } = setup('web');
+    const p = await prepare();
+    const supersede = vi.spyOn(t.ctx.store, 'supersedeActions');
+    t.api.set(COMPLETE, () => {
+      state.writes++; // the POST left; Moodle keeps running it after our timeout
+      throw busy();
+    });
+    const res = await confirmAction(t.ctx, p.actionId, 'mcp');
+    expect(res.status).toBe('failed');
+    expect(res.message).toContain(UNCERTAIN_MARK);
+    expect(res.message).not.toContain('Wait about');
+    expect(t.state.actions.get(p.actionId)?.status).toBe('failed');
+    expect(supersede).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('confirmAction: a busy session on the real web client', () => {
+  /** A web client whose requests go to `handler` (5 ms per request); `busyUntil` = the mark it read. */
+  function realWeb(handler: (init: RequestInit) => Promise<Response>, busyUntil: number | null = null) {
+    const fetchMock = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => handler(init ?? {}));
+    const client = new WebMoodleClient({
+      session: {
+        cookie: 'MoodleSession=conf01',
+        sesskey: 'Sk00000001',
+        fetch: fetchMock as unknown as typeof fetch,
+        timeoutMs: 5,
+      },
+      moodleUserId: 1001,
+      busyUntil,
+    });
+    return { client, fetchMock };
+  }
+
+  it('a write refused before sending (session marked busy) counts as not written: handed back, pending', async () => {
+    const { t, prepare } = setup('web');
+    const p = await prepare();
+    const { client, fetchMock } = realWeb(async () => Response.json([]), Date.now() + 60_000);
+    const ctx = { ...t.ctx, moodle: async () => client };
+    const e = await confirmAction(ctx, p.actionId, 'mcp').catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(MoodleBusy);
+    expect((e as MoodleBusy).sent).toBe(false);
+    expect(client.writesSent).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(t.state.actions.get(p.actionId)?.status).toBe('pending');
+  });
+
+  it('a write POST that ran out of time counts as written: failed as uncertain', async () => {
+    const { t, prepare } = setup('web');
+    const p = await prepare();
+    const hanging = (init: RequestInit) =>
+      new Promise<Response>((_, reject) => init.signal?.addEventListener('abort', () => reject(new Error('aborted'))));
+    const { client, fetchMock } = realWeb(hanging);
+    const ctx = { ...t.ctx, moodle: async () => client };
+    const res = await confirmAction(ctx, p.actionId, 'mcp');
+    expect(res.status).toBe('failed');
+    expect(res.message).toContain(UNCERTAIN_MARK);
+    expect(client.writesSent).toBeGreaterThan(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(t.state.actions.get(p.actionId)?.status).toBe('failed');
   });
 });
