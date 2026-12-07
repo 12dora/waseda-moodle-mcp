@@ -41,7 +41,7 @@ interface PostsRead {
 
 async function readPage(api: MoodleApi, page: number): Promise<PostsRead | null> {
   try {
-    const html = (await webSessionOf(api).page(myPostsPath(api, undefined, page, PER_PAGE))).html;
+    const html = (await webSessionOf(api).page(myPostsPath(api, page, PER_PAGE))).html;
     const parsed = parsePostsPage(html);
     return { posts: parsed.posts, more: parsed.linkedPages.includes(page + 1) };
   } catch {

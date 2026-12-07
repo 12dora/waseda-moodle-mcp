@@ -80,6 +80,7 @@ const POSTS: MyPostsList = {
     },
   ],
   page: 0,
+  lastPage: 0,
   nextPage: 1,
 };
 
@@ -150,10 +151,24 @@ describe('discoverTools', () => {
 
   it('list_my_posts words an empty first page and an empty later page differently', async () => {
     const def = tool('list_my_posts');
-    vi.mocked(listMyPosts).mockResolvedValueOnce({ posts: [], page: 0, nextPage: null });
+    vi.mocked(listMyPosts).mockResolvedValueOnce({ posts: [], page: 0, lastPage: 0, nextPage: null });
     expect((await def.run(ctx, def.input.parse({}))).text).toBe('You have no forum posts in this selection.');
-    vi.mocked(listMyPosts).mockResolvedValueOnce({ posts: [], page: 3, nextPage: null });
+    vi.mocked(listMyPosts).mockResolvedValueOnce({ posts: [], page: 3, lastPage: 3, nextPage: null });
     expect((await def.run(ctx, def.input.parse({ page: 3 }))).text).toBe('No posts on page 3.');
+  });
+
+  it('list_my_posts names the unfiltered pages read and the next one, also when nothing matched', async () => {
+    const def = tool('list_my_posts');
+    vi.mocked(listMyPosts).mockResolvedValueOnce({ ...POSTS, page: 2, lastPage: 4, nextPage: 5 });
+    const out = await def.run(ctx, def.input.parse({ course_id: 99101, page: 2 }));
+    expect(listMyPosts).toHaveBeenLastCalledWith(ctx, { courseId: 99101, page: 2 });
+    expect(out.text).toContain('1 post on pages 2-4.');
+    expect(out.text).toContain('call again with page 5');
+    vi.mocked(listMyPosts).mockResolvedValueOnce({ posts: [], page: 0, lastPage: 2, nextPage: 3 });
+    expect((await def.run(ctx, def.input.parse({ course_id: 99101 }))).text).toBe(
+      'No matching posts on pages 0-2. More pages remain: call again with page 3.',
+    );
+    expect(def.description).toContain('up to 3 pages');
   });
 
   it('search_courses shows enrolment per course and the paging hint', async () => {

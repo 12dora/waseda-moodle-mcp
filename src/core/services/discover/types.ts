@@ -66,8 +66,11 @@ export interface MyPost {
 
 export interface MyPostsList {
   posts: MyPost[];
+  /** The (unfiltered) page the read started at. */
   page: number;
-  /** Next page number to pass, null on the last page. */
+  /** The last (unfiltered) page read; above `page` only when a course filter made one call read several pages. */
+  lastPage: number;
+  /** Next (unfiltered) page number to pass, null on the last page. */
   nextPage: number | null;
 }
 

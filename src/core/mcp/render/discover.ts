@@ -74,15 +74,19 @@ function postLine(p: MyPost): string {
 }
 
 export function renderMyPosts(r: MyPostsList): string {
+  const span = r.lastPage > r.page ? `pages ${r.page}-${r.lastPage}` : `page ${r.page}`;
   if (r.posts.length === 0) {
-    return r.page === 0 ? 'You have no forum posts in this selection.' : `No posts on page ${r.page}.`;
+    if (r.nextPage !== null) {
+      return `No matching posts on ${span}. More pages remain: call again with page ${r.nextPage}.`;
+    }
+    return r.page === 0 ? 'You have no forum posts in this selection.' : `No posts on ${span}.`;
   }
   const footer = [
     'Open a thread with get_discussion (discussion_id; forum_type forum, or hsuforum for an Advanced Forum). Times are JST; posts are in the order Moodle lists them (most recently changed first).',
   ];
   if (r.nextPage !== null) footer.push(`More posts: call again with page ${r.nextPage}.`);
   return assemble({
-    head: [`${plural(r.posts.length, 'post')} on page ${r.page}.`],
+    head: [`${plural(r.posts.length, 'post')} on ${span}.`],
     entries: r.posts.map<Entry>((p) => ({ text: postLine(p), item: true })),
     footer,
     hint: 'page through with page',

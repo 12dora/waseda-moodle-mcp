@@ -26,6 +26,7 @@ const myPostsOut = z.looseObject({
     isDiscussionStart: z.boolean(),
   }),
   page: z.number(),
+  lastPage: z.number(),
   nextPage: z.number().nullable(),
 });
 
@@ -76,12 +77,16 @@ const listMyPostsTool = defineTool({
     "Lists the user's own forum posts, as Moodle orders them (most recently changed first): course, forum, discussion " +
     'subject, post subject, date, whether it started the discussion or replied, with discussion_id and post_id. ' +
     'Use it for "what did I post / did I already answer". Pass course_id for one course and page for older posts. ' +
+    "With course_id it reads up to 3 pages of all your posts and keeps that course's, so a call may show few or none " +
+    'while more pages remain: page is the page to continue from, and the output names the next page to pass. ' +
     'It reads a listing page that marks nothing read. Open a thread with get_discussion. ' +
     'Only available through the Moodle web session.',
   annotations: READ_HINTS,
   input: z.object({
     course_id: id('Only posts in this course.').optional(),
-    page: page('Page of posts (0 is the first); use the page the output names. Default 0.').optional(),
+    page: page(
+      'Page of your posts to continue from (0 is the first); use the page the output names. Default 0.',
+    ).optional(),
   }),
   output: myPostsOut,
   async run(ctx, a) {
