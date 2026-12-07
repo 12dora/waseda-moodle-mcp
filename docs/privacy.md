@@ -35,8 +35,13 @@ Waseda Moodle MCP is unofficial and not affiliated with Waseda University.
 | Pending and past actions | The preview-then-confirm write flow | Includes what you asked to send (for example message text, forum post, mail recipients and text, submission file names). |
 | Upload drafts | Large file uploads | File names and sizes only, not contents. |
 | Activity (audit) log | So you can see what was done in your name | Action names and non-content details such as ids and booleans. |
-| Course snapshots | Assignments & deadlines and "what's new" | Compact outline of your courses: activity names, dates, completion, file names and links, and short text snippets (up to about 2 KB) that mention deadlines. |
+| Course snapshots | Assignments & deadlines, "what's new" and course outlines | Compact outline of your courses: activity names, dates, completion, file names, links and modification times, section summaries (short text), and short text snippets (up to about 2 KB) that mention deadlines. |
 | Cached console pages | So the console shows your pages at once | Copies of console pages read from Moodle (assignments with their submission status, courses, timetable, updates, syllabus), refreshed when you open them, deleted after 7 days or with your account. |
+| Due item marks | Your own "done" and "not mine" marks on due items, set in the console or by your AI client | The item key, the state (done or not mine) and the time of the mark, at most 500 per user. Nothing changes in Moodle. |
+| Course list copy | To avoid reading Moodle on every request | Your enrolled course list (names, ids, dates, progress) and the last-access times of your courses, as Moodle shows them. Used for up to 1 hour, then read again; replaced when you reconnect. |
+| Submission status copies | To avoid reading Moodle on every request | Per activity, your status as Moodle shows it for assignments, quizzes, questionnaires and forum posts. Reused for up to 10 minutes. |
+| Announcement deadline copies | To avoid reading course announcements on every request | Per course, the deadlines found in recent announcements (link, subject, deadline, the supporting text, posted time). Reused for up to 2 hours (up to 24 hours where only stored copies are shown, such as the console and calendar feed). |
+| Forum discussion lists | To avoid reading forums on every request | Titles, authors and times of a forum's discussions (no message text). Reused for up to 10 minutes while the forum has not changed. |
 | Syllabus cache | Timetable | Parsed public Waseda syllabus pages (times, rooms, instructors). Public data, shared across users, not tied to you. |
 | Class times from Moodle | Timetable | Weekly class times derived from the attendance sessions of your courses in Moodle, when the syllabus gives none. Kept per user and refreshed weekly. |
 | Calendar subscription | Calendar apps (only if you turn it on) | A hash of your private calendar link (the link itself is not stored), the time of the last fetch, and the generated calendar (assignments & deadlines and classes) for up to 30 minutes. |
@@ -64,6 +69,10 @@ Expired data is purged daily.
 | Revoked API keys | 90 days after revocation |
 | Course snapshots | 30 days after last check |
 | Cached console pages | 7 days |
+| Due item marks | Until you clear them or delete your account |
+| Course list copy | Replaced on reconnect; until you delete your account |
+| Submission status copies, forum discussion lists | 1 day (reused for 10 minutes at most) |
+| Announcement deadline copies | 2 days (reused for 2 hours at most; 24 hours for stored-only views) |
 | Class times from Moodle | 30 days after last check |
 | Calendar subscription | Until you turn it off or delete your account |
 | Waseda mail connection | Until you disconnect it, an administrator revokes your access, or you delete your account; revoked automatically after 90 days without use (the instance may set another period) and when your access is no longer approved |
@@ -92,7 +101,7 @@ In the console:
 - **Settings → Authorized apps**: revoke an MCP client's OAuth access.
 - **Settings → API keys**: revoke a key.
 - **Settings → Mail**: disconnect Waseda mail — revokes the Google authorization and deletes it. You can also remove access at https://myaccount.google.com/permissions.
-- **Settings → Account**: delete account — revokes all OAuth grants and the Google mail authorization, and permanently deletes your user record, encrypted Moodle sign-in session and app token, Waseda mail connection and mail access request, settings, sessions, API keys, actions, upload drafts, activity log, course snapshots, cached console pages, class times from Moodle and your calendar subscription. Your Moodle account is not affected.
+- **Settings → Account**: delete account — revokes all OAuth grants and the Google mail authorization, and permanently deletes your user record, encrypted Moodle sign-in session and app token, Waseda mail connection and mail access request, settings, sessions, API keys, actions, upload drafts, activity log, course snapshots, cached console pages, due item marks, course list copy, status, deadline and forum list copies, class times from Moodle and your calendar subscription. Your Moodle account is not affected.
 
 Signing out of Moodle in your browser ends the session the service holds. If the extension is set up, it
 reconnects at your next sign-in; remove the extension to stop that.
