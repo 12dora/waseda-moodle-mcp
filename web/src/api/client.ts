@@ -44,7 +44,7 @@ export function setUnauthorizedHandler(fn: UnauthorizedHandler | null): void {
 }
 
 interface RequestOptions {
-  method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
   query?: Record<string, string | number | undefined | null>;
   /** Default true. Set false where a 401 is an expected answer (connect / consent pages). */
@@ -130,6 +130,7 @@ export const api = {
   get: <T>(path: string, opts?: CallOptions) => request<T>(path, opts),
   post: <T>(path: string, body?: unknown, opts?: CallOptions) =>
     request<T>(path, { ...opts, method: 'POST', body: body ?? {} }),
+  put: <T>(path: string, body: unknown, opts?: CallOptions) => request<T>(path, { ...opts, method: 'PUT', body }),
   patch: <T>(path: string, body: unknown, opts?: CallOptions) => request<T>(path, { ...opts, method: 'PATCH', body }),
   del: <T>(path: string, opts?: CallOptions) => request<T>(path, { ...opts, method: 'DELETE' }),
 };

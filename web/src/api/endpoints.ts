@@ -14,6 +14,8 @@ import type {
   CourseOverview,
   CoursesResponse,
   DueList,
+  DueMarkResult,
+  DueMarkState,
   MailAccess,
   MailRequestAction,
   MailRequestList,
@@ -50,6 +52,9 @@ const cached = <T>(path: string, query: Record<string, string | number | undefin
   api.get<Cached<T>>(path, { query: { ...query, refresh: refresh ? 1 : undefined }, background: refresh });
 
 export const getDue = (days: number, refresh = false) => cached<DueList>('/api/due', { days }, refresh);
+/** Marks a due item done / not mine, or clears the mark (`null`); the server drops its stored console answers. */
+export const putDueMark = (key: string, state: DueMarkState) =>
+  api.put<DueMarkResult>('/api/due/marks', { key, state });
 export const getCourses = (refresh = false) => cached<CoursesResponse>('/api/courses', {}, refresh);
 export const getTimetable = (date: string, days: number, refresh = false) =>
   cached<Timetable>('/api/timetable', { date, days }, refresh);

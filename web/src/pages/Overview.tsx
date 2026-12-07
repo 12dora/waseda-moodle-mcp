@@ -16,12 +16,14 @@ import { UpdatingNote } from '../components/UpdatingNote';
 import { useI18n, useT } from '../i18n';
 import { lastCheckedAt } from '../lib/connection';
 import { notesText } from '../lib/dayNotes';
-import { outstandingItems } from '../lib/due';
+import { outstandingItems, visibleItems } from '../lib/due';
+import { mapDueList } from '../lib/dueMarks';
 import { PENDING_LIMIT, pendingCountText } from '../lib/pending';
 import { formatDateTime } from '../lib/time';
 import { todayJst } from '../lib/timetable';
 import { useAsync } from '../lib/useAsync';
 import { useCachedQuery } from '../lib/useCachedQuery';
+import { useDueMark } from '../lib/useDueMark';
 import { useConfig, useSession } from '../session';
 
 /** MCP URL at hand; the per-client setup lives in Settings → AI clients. */
@@ -83,22 +85,23 @@ const loadDue = (refresh: boolean) => getDue(14, refresh);
 function UpcomingCard() {
   const t = useT();
   const due = useCachedQuery(loadDue);
+  const onMark = useDueMark(due, mapDueList);
   const items = due.data ? outstandingItems(due.data.items) : [];
   return (
     <Card title={t('overview.due.title')} actions={<Link to="/due">{t('overview.due.viewAll')}</Link>}>
-      {due.loading && <Spinner label={t('common.loading')} busy={due.busyRetrying} />}
+      {due.loading && !due.data && <Spinner label={t('common.loading')} busy={due.busyRetrying} />}
       {due.error != null && <ErrorBox error={due.error} onRetry={due.reload} />}
       {due.data && items.length === 0 && <EmptyState>{t('due.empty')}</EmptyState>}
       {items.length > 0 && (
         <ul className="due-list">
           {items.slice(0, 5).map((item) => (
-            <DueRow key={`${item.source}-${item.kind}-${item.cmid ?? item.url}-${item.dueAt}`} item={item} />
+            <DueRow key={item.key} item={item} onMark={onMark} />
           ))}
         </ul>
       )}
-      {due.data && due.data.otherCourses.length > 0 && (
+      {due.data && visibleItems(due.data.otherCourses).length > 0 && (
         <p className="muted small">
-          {t('overview.due.other', { count: due.data.otherCourses.length })}{' '}
+          {t('overview.due.other', { count: visibleItems(due.data.otherCourses).length })}{' '}
           <Link to="/settings/courses">{t('due.manage')}</Link>
         </p>
       )}

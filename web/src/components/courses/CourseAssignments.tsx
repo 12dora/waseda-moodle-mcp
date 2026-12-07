@@ -2,6 +2,7 @@ import type { DueItem } from '../../api/types';
 import { type MessageKey, useI18n } from '../../i18n';
 import { groupByBucket } from '../../lib/courses';
 import { Card } from '../Card';
+import type { DueMarker } from '../DueMarkActions';
 import { DueRow } from '../DueRow';
 
 type Bucket = ReturnType<typeof groupByBucket>[number]['bucket'];
@@ -13,10 +14,8 @@ const BUCKET_TITLE: Record<Bucket, MessageKey> = {
   done: 'courses.view.bucket.done',
 };
 
-const itemKey = (it: DueItem) => `${it.source}-${it.kind}-${it.cmid ?? it.url}-${it.dueAt}`;
-
 /** This course's items in status groups; submitted rows are struck through by DueRow. */
-export function AssignmentsCard({ items }: { items: DueItem[] }) {
+export function AssignmentsCard({ items, onMark }: { items: DueItem[]; onMark?: DueMarker }) {
   const { t } = useI18n();
   const groups = groupByBucket(items);
   return (
@@ -29,7 +28,7 @@ export function AssignmentsCard({ items }: { items: DueItem[] }) {
           </h3>
           <ul className="due-list">
             {list.map((it) => (
-              <DueRow key={itemKey(it)} item={it} showCourse={false} />
+              <DueRow key={it.key} item={it} showCourse={false} onMark={onMark} />
             ))}
           </ul>
         </section>

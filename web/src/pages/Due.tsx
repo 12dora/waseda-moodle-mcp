@@ -1,26 +1,30 @@
-import { useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { getDue } from '../api/endpoints';
 import type { DueItem, DueList } from '../api/types';
 import { Card } from '../components/Card';
+import type { DueMarker } from '../components/DueMarkActions';
 import { DueRow } from '../components/DueRow';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorBox } from '../components/ErrorBox';
+import { HiddenDue } from '../components/HiddenDue';
 import { PageHeader } from '../components/Layout';
 import { ScopeBanner } from '../components/ScopeBanner';
 import { PageLoading } from '../components/Spinner';
 import { useI18n } from '../i18n';
-import { groupDue } from '../lib/due';
+import { activeCourse, groupDue, hiddenItems, visibleItems } from '../lib/due';
+import { mapDueList } from '../lib/dueMarks';
 import { formatDateTime } from '../lib/time';
 import { useCachedQuery } from '../lib/useCachedQuery';
+import { useDueMark } from '../lib/useDueMark';
 
-function courseOptions(items: DueItem[]): Array<[number, string]> {
+function courseOptions(items: readonly DueItem[]): Array<[number, string]> {
   const map = new Map<number, string>();
   for (const it of items) map.set(it.courseId, it.courseName);
   return [...map.entries()].sort((a, b) => a[1].localeCompare(b[1]));
 }
 
-function OtherCourses({ items }: { items: DueItem[] }) {
+function OtherCourses({ items, onMark }: { items: DueItem[]; onMark: DueMarker }) {
   const { t } = useI18n();
   if (items.length === 0) return null;
   return (
@@ -32,7 +36,7 @@ function OtherCourses({ items }: { items: DueItem[] }) {
         </p>
         <ul className="due-list">
           {items.map((item) => (
-            <DueRow key={`${item.source}-${item.kind}-${item.cmid ?? item.url}-${item.dueAt}`} item={item} />
+            <DueRow key={item.key} item={item} onMark={onMark} />
           ))}
         </ul>
       </details>
@@ -64,8 +68,20 @@ export function DuePage() {
   const [courseId, setCourseId] = useState<number | 'all'>('all');
   const filterId = useId();
 
-  const courses = useMemo(() => courseOptions(due.data?.items ?? []), [due.data]);
-  const { groups } = useMemo(() => groupDue(due.data?.items ?? [], courseId, Date.now()), [due.data, courseId]);
+  const onMark = useDueMark(due, mapDueList);
+
+  const courses = useMemo(() => courseOptions(visibleItems(due.data?.items ?? [])), [due.data]);
+  // a course whose last visible item was just hidden is no longer an option: show (and filter by) "all"
+  const filter = activeCourse(courseId, due.data?.items ?? []);
+  // keep the chosen course in step with what is shown, so clearing a hidden item cannot jump back to a gone filter
+  useEffect(() => {
+    if (due.data && filter !== courseId) setCourseId(filter);
+  }, [due.data, filter, courseId]);
+  const hidden = useMemo(
+    () => hiddenItems([...(due.data?.items ?? []), ...(due.data?.otherCourses ?? [])], filter),
+    [due.data, filter],
+  );
+  const { groups } = useMemo(() => groupDue(due.data?.items ?? [], filter, Date.now()), [due.data, filter]);
 
   return (
     <>
@@ -83,7 +99,7 @@ export function DuePage() {
               <select
                 id={filterId}
                 className="input select"
-                value={String(courseId)}
+                value={String(filter)}
                 onChange={(e) => setCourseId(e.target.value === 'all' ? 'all' : Number(e.target.value))}
               >
                 <option value="all">{t('due.allCourses')}</option>
@@ -110,17 +126,14 @@ export function DuePage() {
               >
                 <ul className="due-list">
                   {items.map((item) => (
-                    <DueRow
-                      key={`${item.source}-${item.kind}-${item.cmid ?? item.url}-${item.dueAt}`}
-                      item={item}
-                      showCourse={courseId === 'all'}
-                    />
+                    <DueRow key={item.key} item={item} showCourse={filter === 'all'} onMark={onMark} />
                   ))}
                 </ul>
               </Card>
             ))
           )}
-          <OtherCourses items={due.data.otherCourses} />
+          <OtherCourses items={visibleItems(due.data.otherCourses)} onMark={onMark} />
+          <HiddenDue items={hidden} onMark={onMark} />
           <DueFooter list={due.data} />
         </>
       )}

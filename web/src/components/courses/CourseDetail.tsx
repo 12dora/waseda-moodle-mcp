@@ -2,6 +2,7 @@ import { Link } from 'react-router';
 import type { CourseOverviewItem } from '../../api/types';
 import { useI18n } from '../../i18n';
 import { Card } from '../Card';
+import type { DueMarker } from '../DueMarkActions';
 import { EmptyState } from '../EmptyState';
 import { PageHeader } from '../Layout';
 import { AssignmentsCard } from './CourseAssignments';
@@ -49,12 +50,20 @@ function ExternalLinks({ course, syllabusUrl }: { course: CourseOverviewItem; sy
  * One course: assignments by status, class times, grading and recent updates. The back link is rendered by the
  * page; assignments are left out when the due fetch failed (the notice explains why).
  */
-export function CourseDetail({ course, dueError }: { course: CourseOverviewItem; dueError: boolean }) {
+export function CourseDetail({
+  course,
+  dueError,
+  onMark,
+}: {
+  course: CourseOverviewItem;
+  dueError: boolean;
+  onMark?: DueMarker;
+}) {
   const syllabus = useCourseSyllabus(course);
   return (
     <>
       <PageHeader title={course.name} actions={<ExternalLinks course={course} syllabusUrl={syllabus.url} />} />
-      {dueError ? <DueErrorNote /> : <AssignmentsCard items={course.items} />}
+      {dueError ? <DueErrorNote /> : <AssignmentsCard items={course.items} onMark={onMark} />}
       <ScheduleCard schedule={course.schedule} />
       <GradingCard grading={syllabus.grading} />
       <UpdatesCard updates={course.updates} />

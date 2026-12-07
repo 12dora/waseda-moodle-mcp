@@ -1,7 +1,9 @@
 import type { DueItem } from '../api/types';
 import { type MessageKey, useI18n } from '../i18n';
 import { isSubmitted } from '../lib/due';
+import { type MarkTag, markTags } from '../lib/dueMarks';
 import { formatDateTime } from '../lib/time';
+import { DueMarkActions, type DueMarker } from './DueMarkActions';
 
 const SOURCE_LABEL: Record<DueItem['source'], MessageKey> = {
   calendar: 'due.source.calendar',
@@ -38,14 +40,23 @@ const SUBMISSION_BADGE: Partial<Record<NonNullable<DueItem['submission']>['statu
   reopened: ['due.sub.reopened', 'badge'],
 };
 
+const TAG_LABEL: Record<MarkTag, MessageKey> = { manual: 'due.tag.manual', late: 'due.tag.late' };
+
 function SubmissionBadge({ item }: { item: DueItem }) {
   const { t, lang } = useI18n();
   if (isSubmitted(item)) {
     const at = item.submission?.submittedAt ?? null;
     return (
-      <span className="badge badge-ok" title={at ? formatDateTime(at, lang) : undefined}>
-        {t('due.sub.submitted')}
-      </span>
+      <>
+        <span className="badge badge-ok" title={at ? formatDateTime(at, lang) : undefined}>
+          {t('due.sub.submitted')}
+        </span>
+        {markTags(item).map((tag) => (
+          <span key={tag} className={`badge${tag === 'late' ? ' badge-warn' : ''}`}>
+            {t(TAG_LABEL[tag])}
+          </span>
+        ))}
+      </>
     );
   }
   const entry = item.submission ? SUBMISSION_BADGE[item.submission.status] : undefined;
@@ -85,7 +96,16 @@ function Evidence({ item }: { item: DueItem }) {
   );
 }
 
-export function DueRow({ item, showCourse = true }: { item: DueItem; showCourse?: boolean }) {
+/** One due item; with `onMark` the row offers the mark actions (done / not for me / clear). */
+export function DueRow({
+  item,
+  showCourse = true,
+  onMark,
+}: {
+  item: DueItem;
+  showCourse?: boolean;
+  onMark?: DueMarker;
+}) {
   const { t } = useI18n();
   const done = isSubmitted(item);
   return (
@@ -102,6 +122,7 @@ export function DueRow({ item, showCourse = true }: { item: DueItem; showCourse?
           <ContinueNote item={item} />
         </div>
         <Evidence item={item} />
+        {onMark && <DueMarkActions item={item} onMark={onMark} />}
       </div>
       <div className="due-when">
         <When item={item} />

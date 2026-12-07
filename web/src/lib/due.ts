@@ -11,9 +11,24 @@ export function isSubmitted(item: DueItem): boolean {
   return item.submission?.status === 'submitted';
 }
 
-/** Still to hand in and still accepted: not submitted, not closed, and either dated or opening later. */
+/** Marked "not for me": left out of every list, count and badge; only the Due page's hidden list shows it. */
+export function isHidden(item: DueItem): boolean {
+  return item.mark === 'not_mine';
+}
+
+/** The items the user has not marked "not for me". */
+export function visibleItems<T extends DueItem>(items: readonly T[]): T[] {
+  return items.filter((it) => !isHidden(it));
+}
+
+/** The "not for me" items, optionally of one course. */
+export function hiddenItems(items: readonly DueItem[], courseId: number | 'all' = 'all'): DueItem[] {
+  return items.filter((it) => isHidden(it) && (courseId === 'all' || it.courseId === courseId));
+}
+
+/** Still to hand in and still accepted: not hidden, not submitted, not closed, and either dated or opening later. */
 export function outstandingItems(items: DueItem[]): DueItem[] {
-  return items.filter((it) => !isSubmitted(it) && !it.closed && (it.dueAt !== null || it.notOpenYet));
+  return items.filter((it) => !isHidden(it) && !isSubmitted(it) && !it.closed && (it.dueAt !== null || it.notOpenYet));
 }
 
 /** Without a deadline: already open → 'undated'; opening later → the day it opens (never a past group). */
@@ -32,7 +47,10 @@ function pageGroup(it: DueItem, now: number): DuePageGroup {
   return submitted && g === 'overdue' ? 'past' : g;
 }
 
-/** Filters by course and buckets every item (submitted ones included) in DUE_PAGE_GROUPS order. */
+/**
+ * Filters by course and buckets every visible item in DUE_PAGE_GROUPS order (submitted ones included, "not for me"
+ * ones left out).
+ */
 export function groupDue(
   items: DueItem[],
   courseId: number | 'all',
@@ -40,7 +58,7 @@ export function groupDue(
 ): { groups: Array<{ group: DuePageGroup; items: DueItem[] }> } {
   const out = new Map<DuePageGroup, DueItem[]>();
   for (const it of items) {
-    if (courseId !== 'all' && it.courseId !== courseId) continue;
+    if (isHidden(it) || (courseId !== 'all' && it.courseId !== courseId)) continue;
     const g = pageGroup(it, now);
     const list = out.get(g);
     if (list) list.push(it);
@@ -51,4 +69,9 @@ export function groupDue(
     return list ? [{ group: g, items: list }] : [];
   });
   return { groups };
+}
+
+/** The course filter that can be shown: a course whose items are all hidden (or gone) falls back to "all". */
+export function activeCourse(courseId: number | 'all', items: readonly DueItem[]): number | 'all' {
+  return courseId === 'all' || items.some((it) => !isHidden(it) && it.courseId === courseId) ? courseId : 'all';
 }

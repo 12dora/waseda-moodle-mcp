@@ -1374,6 +1374,29 @@ fieldset {
   padding-left: 8px;
 }
 
+.due-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 4px;
+  margin-left: -6px;
+}
+.due-actions .btn {
+  min-height: 24px;
+  padding: 0 6px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+.due-hidden {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+.due-hidden > summary {
+  cursor: pointer;
+}
+.due-hidden > .due-list {
+  margin-top: 8px;
+}
+
 .due-footer {
   display: flex;
   flex-wrap: wrap;

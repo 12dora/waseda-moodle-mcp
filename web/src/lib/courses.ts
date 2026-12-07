@@ -2,13 +2,18 @@
 
 import { type DueBucket, dueBucket } from '../../../src/core/services/due-groups';
 import type { CourseOverviewItem, CourseSchedule, DueItem } from '../api/types';
+import { isHidden } from './due';
 
 const BUCKET_ORDER: readonly DueBucket[] = ['overdue', 'todo', 'draft', 'done'];
 
-/** Items in status groups (overdue, to do, draft & in progress, submitted), service order kept; closed unsubmitted items are left out. */
+/**
+ * Items in status groups (overdue, to do, draft & in progress, submitted), service order kept; closed unsubmitted and
+ * "not for me" items are left out.
+ */
 export function groupByBucket(items: readonly DueItem[]): Array<{ bucket: DueBucket; items: DueItem[] }> {
   const out = new Map<DueBucket, DueItem[]>();
   for (const it of items) {
+    if (isHidden(it)) continue;
     const bucket = dueBucket(it);
     if (bucket === null) continue;
     const list = out.get(bucket);

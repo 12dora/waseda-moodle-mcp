@@ -7,6 +7,7 @@ function item(over: Partial<DueItem>): DueItem {
     kind: 'assign',
     courseId: 1,
     courseName: 'A',
+    key: 'cm:1',
     cmid: 1,
     name: 'x',
     opensAt: null,
@@ -22,6 +23,7 @@ function item(over: Partial<DueItem>): DueItem {
     sourceUrl: null,
     isNew: false,
     submission: null,
+    mark: null,
     ...over,
   };
 }
@@ -64,6 +66,15 @@ describe('groupByBucket', () => {
       ['overdue', ['lateDraft']],
       ['done', ['handedIn']],
     ]);
+  });
+
+  it('leaves out not-for-me items, whatever their state', () => {
+    const groups = groupByBucket([
+      item({ name: 'hidden', overdue: true, mark: 'not_mine' }),
+      item({ name: 'hiddenDone', mark: 'not_mine', submission: sub('submitted') }),
+      item({ name: 'todo' }),
+    ]);
+    expect(names(groups)).toEqual([['todo', ['todo']]]);
   });
 
   it('leaves out closed items that were not submitted', () => {

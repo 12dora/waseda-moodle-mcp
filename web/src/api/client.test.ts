@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getCourses, getTimetable, listActions } from './endpoints';
+import { getCourses, getTimetable, listActions, putDueMark } from './endpoints';
 
 function stubFetch() {
   const fetchMock = vi.fn(async () => new Response('[]', { status: 200 }));
@@ -44,5 +44,24 @@ describe('cached console reads', () => {
     await getCourses(true);
     expect(sentUrl(fetchMock)).toContain('refresh=1');
     expect(sentHeaders(fetchMock)['X-WMM-Background']).toBe('1');
+  });
+});
+
+describe('putDueMark', () => {
+  it('sends the key and state as a PUT with the console header', async () => {
+    const fetchMock = stubFetch();
+    await putDueMark('cm:12', 'not_mine');
+    const [path, init] = (fetchMock.mock.calls as unknown as [string, RequestInit][])[0] ?? ['', {}];
+    expect(path).toBe('/api/due/marks');
+    expect(init.method).toBe('PUT');
+    expect(sentHeaders(fetchMock)['X-WMM']).toBe('1');
+    expect(JSON.parse(String(init.body))).toEqual({ key: 'cm:12', state: 'not_mine' });
+  });
+
+  it('sends null to clear a mark', async () => {
+    const fetchMock = stubFetch();
+    await putDueMark('cm:12', null);
+    const init = (fetchMock.mock.calls as unknown as [string, RequestInit][])[0]?.[1];
+    expect(JSON.parse(String(init?.body))).toEqual({ key: 'cm:12', state: null });
   });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DueItem } from '../api/types';
-import { groupDue, isSubmitted, outstandingItems } from './due';
+import { activeCourse, groupDue, hiddenItems, isHidden, isSubmitted, outstandingItems, visibleItems } from './due';
 
 const now = Date.parse('2026-10-14T12:00:00+09:00');
 
@@ -9,6 +9,7 @@ function item(over: Partial<DueItem>): DueItem {
     kind: 'assign',
     courseId: 1,
     courseName: 'A',
+    key: 'cm:1',
     cmid: 1,
     name: 'x',
     opensAt: null,
@@ -24,6 +25,7 @@ function item(over: Partial<DueItem>): DueItem {
     sourceUrl: null,
     isNew: false,
     submission: null,
+    mark: null,
     ...over,
   };
 }
@@ -57,6 +59,66 @@ describe('outstandingItems', () => {
     const openSince = item({ cmid: 4, dueAt: null, opensAt: '2026-10-09T00:00:00+09:00' });
     const later = item({ cmid: 5, dueAt: null, opensAt: '2026-10-16T00:00:00+09:00', notOpenYet: true });
     expect(outstandingItems([closed, openSince, later])).toEqual([later]);
+  });
+});
+
+describe('not for me items', () => {
+  const hidden = item({ cmid: 9, courseId: 2, mark: 'not_mine' });
+  const done = item({ cmid: 8, mark: 'done', submission: sub('submitted') });
+  const plain = item({ cmid: 7 });
+
+  it('isHidden is true only for not_mine', () => {
+    expect(isHidden(hidden)).toBe(true);
+    expect(isHidden(done)).toBe(false);
+    expect(isHidden(plain)).toBe(false);
+  });
+
+  it('visibleItems and hiddenItems split the list; hiddenItems honours the course filter', () => {
+    expect(visibleItems([hidden, done, plain])).toEqual([done, plain]);
+    expect(hiddenItems([hidden, done, plain])).toEqual([hidden]);
+    expect(hiddenItems([hidden, done, plain], 2)).toEqual([hidden]);
+    expect(hiddenItems([hidden, done, plain], 1)).toEqual([]);
+  });
+
+  it('are left out of the outstanding list and of every due group', () => {
+    const open = item({ cmid: 10, mark: 'not_mine', overdue: true });
+    expect(outstandingItems([open, plain])).toEqual([plain]);
+    expect(groupDue([open, hidden], 'all', now)).toEqual({ groups: [] });
+  });
+
+  it('keeps a manually done item as done: not outstanding, never overdue', () => {
+    const manual = item({
+      cmid: 11,
+      mark: 'done',
+      overdue: false,
+      dueAt: '2026-10-13T23:59:00+09:00',
+      submission: {
+        status: 'submitted',
+        via: 'manual',
+        canContinue: false,
+        submittedAt: null,
+        graded: false,
+        note: null,
+      },
+    });
+    expect(outstandingItems([manual])).toEqual([]);
+    expect(groupDue([manual], 'all', now).groups.map((g) => g.group)).toEqual(['past']);
+  });
+});
+
+describe('activeCourse', () => {
+  const a = item({ cmid: 1, courseId: 1 });
+  const b = item({ cmid: 2, courseId: 2 });
+
+  it('keeps a course that still has a visible item and "all"', () => {
+    expect(activeCourse(2, [a, b])).toBe(2);
+    expect(activeCourse('all', [a, b])).toBe('all');
+  });
+
+  it('falls back to all when the last visible item of the course is hidden or gone', () => {
+    expect(activeCourse(2, [a, { ...b, mark: 'not_mine' }])).toBe('all');
+    expect(activeCourse(3, [a, b])).toBe('all');
+    expect(activeCourse(1, [])).toBe('all');
   });
 });
 

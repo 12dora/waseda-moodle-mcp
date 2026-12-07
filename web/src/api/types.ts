@@ -37,6 +37,7 @@ import type {
   Course,
   CourseUpdate,
   CredentialInfo,
+  DueItem,
   IsoJst,
   ScheduleOverride,
   Scope,
@@ -191,4 +192,13 @@ export interface CalendarStatus {
   enabled: boolean;
   createdAt: IsoJst | null;
   lastFetchAt: IsoJst | null;
+}
+
+/** A due item's manual mark: `done` (handed in by hand), `not_mine` (hidden), `null` (no mark). */
+export type DueMarkState = DueItem['mark'];
+
+/** PUT /api/due/marks answer. */
+export interface DueMarkResult {
+  key: string;
+  state: DueMarkState;
 }
