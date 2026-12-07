@@ -1,0 +1,380 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BudgetExceeded, MoodleBusy, MoodleUnavailable } from '../../../src/core/errors';
+import { MAX_IN_FLIGHT, MoodleWebSession, type MoodleWebSessionOptions } from '../../../src/core/moodle/web/session';
+
+const BASE = 'https://moodle.example.com';
+const COOKIE = 'MoodleSession=abcdefghij0123456789xyz';
+
+interface Call {
+  path: string;
+  settled: boolean;
+  respond: (res?: Response) => void;
+  fail: (e: unknown) => void;
+}
+
+const page = (body = '<p>ok</p>') => new Response(body, { status: 200, headers: { 'content-type': 'text/html' } });
+/** Headers at once, then a body that never arrives. */
+const stalledBody = () => new Response(new ReadableStream({ pull: () => new Promise(() => {}) }), { status: 200 });
+
+/** A session over a fetch whose answers the test gives by hand; an aborted fetch rejects unless `ignoreAbort`. */
+function setup(extra: Partial<MoodleWebSessionOptions> = {}, { ignoreAbort = false } = {}) {
+  const calls: Call[] = [];
+  let maxPending = 0;
+  const pending = () => calls.filter((c) => !c.settled).length;
+  const fetchMock = vi.fn(
+    (input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((resolve, reject) => {
+        const call: Call = {
+          path: new URL(String(input)).pathname,
+          settled: false,
+          respond: (res = page()) => {
+            call.settled = true;
+            resolve(res);
+          },
+          fail: (e) => {
+            call.settled = true;
+            reject(e);
+          },
+        };
+        if (!ignoreAbort) {
+          init?.signal?.addEventListener('abort', () => {
+            call.settled = true;
+            reject(new Error('aborted'));
+          });
+        }
+        calls.push(call);
+        maxPending = Math.max(maxPending, pending());
+      }),
+  );
+  const onTimeout = vi.fn();
+  const session = new MoodleWebSession({
+    cookie: COOKIE,
+    sesskey: 'Key0000001',
+    moodleUserId: 7001,
+    baseUrl: BASE,
+    fetch: fetchMock as unknown as typeof fetch,
+    charge: () => {},
+    onTimeout,
+    ...extra,
+  });
+  return { session, calls, fetchMock, onTimeout, maxPending: () => maxPending };
+}
+
+/** Lets promise chains and stream reads run (setImmediate stays real; only timeouts and Date are faked). */
+async function flush(): Promise<void> {
+  for (let i = 0; i < 10; i++) await new Promise<void>((r) => setImmediate(r));
+}
+
+/** Never rejects: `{ value }` or `{ error }`. */
+const outcome = <T>(p: Promise<T>): Promise<{ value?: T; error?: unknown }> =>
+  p.then(
+    (value) => ({ value }),
+    (error: unknown) => ({ error }),
+  );
+
+describe('MoodleWebSession request line', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('keeps at most MAX_IN_FLIGHT (2) requests on the wire and sends the rest in FIFO order', async () => {
+    expect(MAX_IN_FLIGHT).toBe(2);
+    const { session, calls, maxPending } = setup();
+    const pages = ['/a', '/b', '/c', '/d', '/e'].map((p) => session.page(p));
+    await flush();
+    expect(calls.map((c) => c.path)).toEqual(['/a', '/b']);
+    calls[0]?.respond();
+    await flush();
+    expect(calls.map((c) => c.path)).toEqual(['/a', '/b', '/c']);
+    calls[2]?.respond();
+    await flush();
+    expect(calls.map((c) => c.path)).toEqual(['/a', '/b', '/c', '/d']);
+    calls[1]?.respond();
+    await flush();
+    expect(calls.map((c) => c.path)).toEqual(['/a', '/b', '/c', '/d', '/e']);
+    calls[3]?.respond();
+    calls[4]?.respond();
+    await expect(Promise.all(pages)).resolves.toHaveLength(5);
+    expect(maxPending()).toBe(2);
+  });
+
+  it('honours maxInFlight', async () => {
+    const { session, calls, maxPending } = setup({ maxInFlight: 1 });
+    const pages = ['/a', '/b', '/c'].map((p) => session.page(p));
+    for (let i = 0; i < 3; i++) {
+      await flush();
+      expect(calls).toHaveLength(i + 1);
+      calls[i]?.respond();
+    }
+    await Promise.all(pages);
+    expect(maxPending()).toBe(1);
+  });
+
+  it('starts the deadline of a pipelined request when the one ahead settles', async () => {
+    const { session, calls, onTimeout } = setup();
+    const a = session.page('/a');
+    const b = session.page('/b');
+    await flush();
+    expect(calls).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(20_000);
+    calls[0]?.respond();
+    await flush();
+    // 30 s after b was sent, but only 10 s of them were Moodle's own time on b
+    await vi.advanceTimersByTimeAsync(10_000);
+    calls[1]?.respond();
+    await expect(Promise.all([a, b])).resolves.toHaveLength(2);
+    expect(onTimeout).not.toHaveBeenCalled();
+  });
+
+  it('a hanging head times out at timeoutMs; the requests behind it are judged on their own clocks', async () => {
+    const { session, calls, onTimeout } = setup();
+    const a = outcome(session.page('/a'));
+    const b = session.page('/b');
+    const c = session.page('/c');
+    await flush();
+    await vi.advanceTimersByTimeAsync(24_999);
+    expect(onTimeout).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await flush();
+    expect(onTimeout).toHaveBeenCalledTimes(1);
+    expect((await a).error).toBeInstanceOf(MoodleUnavailable);
+    // c went out when a gave its place up; b's clock started then, c's waits for b
+    expect(calls.map((x) => x.path)).toEqual(['/a', '/b', '/c']);
+    await vi.advanceTimersByTimeAsync(24_000);
+    calls[1]?.respond();
+    await flush();
+    await vi.advanceTimersByTimeAsync(20_000);
+    calls[2]?.respond();
+    await expect(Promise.all([b, c])).resolves.toHaveLength(2);
+    expect(onTimeout).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts a request at twice its timeoutMs after sending even while the one ahead is still running', async () => {
+    const { session, calls, onTimeout } = setup();
+    const upload = outcome(session.send(`${BASE}/repository/repository_ajax.php`, { method: 'POST' }, 120_000));
+    const b = outcome(session.page('/b'));
+    await flush();
+    expect(calls).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(49_999);
+    expect(onTimeout).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await b).error).toBeInstanceOf(MoodleUnavailable);
+    expect(onTimeout).toHaveBeenCalledTimes(1);
+    // the upload, the head, keeps its own clock (120 s from its send)
+    await vi.advanceTimersByTimeAsync(70_000);
+    expect((await upload).error).toBeInstanceOf(MoodleUnavailable);
+    expect(onTimeout).toHaveBeenCalledTimes(2);
+  });
+
+  it('charges when a request leaves the line; a refusal fails that request only and frees its place', async () => {
+    let charges = 0;
+    const charge = vi.fn(() => {
+      charges++;
+      if (charges === 3) throw new BudgetExceeded();
+    });
+    const { session, calls } = setup({ charge });
+    const pages = ['/a', '/b', '/c', '/d'].map((p) => outcome(session.page(p)));
+    await flush();
+    expect(charge).toHaveBeenCalledTimes(2); // queued requests are not charged yet
+    calls[0]?.respond();
+    await flush();
+    expect((await pages[2])?.error).toBeInstanceOf(BudgetExceeded);
+    expect(calls.map((c) => c.path)).toEqual(['/a', '/b', '/d']);
+    calls[1]?.respond();
+    calls[2]?.respond();
+    const settled = await Promise.all(pages);
+    expect(settled.map((s) => 'error' in s)).toEqual([false, false, true, false]);
+    // every place came back: two more requests go out together
+    const more = [session.page('/e'), session.page('/f')];
+    await flush();
+    expect(calls.slice(3).map((c) => c.path)).toEqual(['/e', '/f']);
+    calls[3]?.respond();
+    calls[4]?.respond();
+    await Promise.all(more);
+  });
+
+  it('a busy mark set while requests wait stops them before they reach Moodle', async () => {
+    let busyUntil = 0;
+    const { session, calls } = setup({
+      charge: () => {
+        if (busyUntil > Date.now()) throw new MoodleBusy(busyUntil);
+      },
+    });
+    const pages = ['/a', '/b', '/c', '/d'].map((p) => outcome(session.page(p)));
+    await flush();
+    busyUntil = Date.now() + 120_000;
+    calls[0]?.respond();
+    calls[1]?.respond();
+    const settled = await Promise.all(pages);
+    expect(settled.map((s) => ('error' in s ? s.error : null))).toEqual([
+      null,
+      null,
+      expect.any(MoodleBusy),
+      expect.any(MoodleBusy),
+    ]);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('a timeout fails with MoodleBusy when onTimeout returns the busy mark, MoodleUnavailable otherwise', async () => {
+    const marked = setup({ onTimeout: vi.fn(() => Date.now() + 120_000) });
+    const busy = outcome(marked.session.page('/a'));
+    await flush();
+    await vi.advanceTimersByTimeAsync(25_000);
+    const e = (await busy).error;
+    expect(e).toBeInstanceOf(MoodleBusy);
+    expect(e).toMatchObject({ code: 'moodle_busy', retryAfterSec: 120 });
+
+    const noMark = vi.fn(() => undefined);
+    const plain = setup({ onTimeout: noMark });
+    const down = outcome(plain.session.page('/a'));
+    await flush();
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect((await down).error).toBeInstanceOf(MoodleUnavailable);
+    expect(noMark).toHaveBeenCalledTimes(1);
+  });
+
+  it('send() gives its place and its deadline up with the response headers', async () => {
+    const { session, calls, onTimeout } = setup({ maxInFlight: 1 });
+    const file = session.send(`${BASE}/pluginfile.php/1/mod_resource/content/0/a.pdf`, { method: 'GET' });
+    const next = session.page('/b');
+    await flush();
+    expect(calls).toHaveLength(1);
+    calls[0]?.respond(stalledBody());
+    const res = await file;
+    await flush();
+    expect(calls.map((c) => c.path)).toEqual(['/pluginfile.php/1/mod_resource/content/0/a.pdf', '/b']);
+    calls[1]?.respond();
+    await next;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(onTimeout).not.toHaveBeenCalled();
+    await res.body?.cancel();
+  });
+
+  it('a page holds its place until the body is read', async () => {
+    const { session, calls } = setup({ maxInFlight: 1 });
+    const a = outcome(session.page('/a'));
+    const b = session.page('/b');
+    await flush();
+    calls[0]?.respond(stalledBody());
+    await flush();
+    expect(calls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect((await a).error).toBeInstanceOf(MoodleUnavailable);
+    await flush();
+    expect(calls).toHaveLength(2);
+    calls[1]?.respond();
+    await b;
+  });
+
+  it('reports the wait before the deadline clock started (waitMs) apart from the total (ms)', async () => {
+    const onSlow = vi.fn();
+    const { session, calls } = setup({ onSlow });
+    const pages = ['/a', '/b', '/c'].map((p) => session.page(p));
+    await flush();
+    await vi.advanceTimersByTimeAsync(12_000);
+    calls[0]?.respond(); // a: 12 s, no wait; c goes out, b's clock starts
+    await flush();
+    await vi.advanceTimersByTimeAsync(3_000);
+    calls[1]?.respond(); // b: 15 s in all, 12 s of them behind a
+    await flush();
+    await vi.advanceTimersByTimeAsync(11_000);
+    calls[2]?.respond(); // c: 26 s in all, 15 s of them in the line and behind b
+    await Promise.all(pages);
+    const reports = Object.fromEntries(onSlow.mock.calls.map(([r]) => [r.path, r]));
+    expect(reports['/a']).toMatchObject({ ms: 12_000, waitMs: 0, timedOut: false, status: 200 });
+    expect(reports['/b']).toMatchObject({ ms: 15_000, waitMs: 12_000, timedOut: false });
+    expect(reports['/c']).toMatchObject({ ms: 26_000, waitMs: 15_000, timedOut: false });
+  });
+
+  it('a timeout sets the busy mark before the next queued request is charged: no queued request is sent', async () => {
+    let busyUntil = 0;
+    const onTimeout = vi.fn(() => {
+      busyUntil = Date.now() + 120_000;
+      return busyUntil;
+    });
+    const charge = vi.fn(() => {
+      if (busyUntil > Date.now()) throw new MoodleBusy(busyUntil);
+    });
+    const { session, calls } = setup({ charge, onTimeout });
+    const pages = ['/a', '/b', '/c', '/d'].map((p) => outcome(session.page(p)));
+    await flush();
+    await vi.advanceTimersByTimeAsync(25_000);
+    await flush();
+    expect((await pages[0])?.error).toBeInstanceOf(MoodleBusy);
+    expect((await pages[2])?.error).toBeInstanceOf(MoodleBusy);
+    expect((await pages[3])?.error).toBeInstanceOf(MoodleBusy);
+    expect(calls.map((x) => x.path)).toEqual(['/a', '/b']);
+    expect(onTimeout).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect((await pages[1])?.error).toBeInstanceOf(MoodleBusy); // b on its own clock, 25 s after a gave up
+    expect(calls).toHaveLength(2);
+  });
+
+  it('a pipelined request times out exactly timeoutMs after the one ahead settled', async () => {
+    const { session, calls, onTimeout } = setup();
+    const a = session.page('/a');
+    const b = outcome(session.page('/b'));
+    await flush();
+    await vi.advanceTimersByTimeAsync(10_000);
+    calls[0]?.respond();
+    await a;
+    await vi.advanceTimersByTimeAsync(24_999); // 34_999 ms after b was sent
+    expect(onTimeout).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1); // 35_000: 25 s of b's own time, well before the 50 s hard cap
+    expect(onTimeout).toHaveBeenCalledTimes(1);
+    expect((await b).error).toBeInstanceOf(MoodleUnavailable);
+  });
+
+  it('a failed fetch and a 5xx answer give their place to the next request', async () => {
+    const { session, calls, onTimeout } = setup({ maxInFlight: 1 });
+    const a = outcome(session.page('/a'));
+    const b = outcome(session.page('/b'));
+    const c = session.page('/c');
+    await flush();
+    calls[0]?.fail(new TypeError('fetch failed'));
+    expect((await a).error).toBeInstanceOf(MoodleUnavailable);
+    await flush();
+    expect(calls.map((x) => x.path)).toEqual(['/a', '/b']);
+    calls[1]?.respond(new Response('oops', { status: 502 }));
+    expect((await b).error).toBeInstanceOf(MoodleUnavailable);
+    await flush();
+    expect(calls.map((x) => x.path)).toEqual(['/a', '/b', '/c']);
+    calls[2]?.respond();
+    await expect(c).resolves.toMatchObject({ status: 200 });
+    expect(onTimeout).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['page', (s: MoodleWebSession): Promise<unknown> => s.page('/a')],
+    ['send', (s: MoodleWebSession) => s.send(`${BASE}/pluginfile.php/1/a.pdf`, { method: 'GET' })],
+  ])('%s: a fetch ignoring the abort frees its place at the deadline; its late body is cancelled', async (_n, run) => {
+    const { session, calls, onTimeout } = setup({ maxInFlight: 1 }, { ignoreAbort: true });
+    const first = outcome(run(session));
+    const next = session.page('/b');
+    await flush();
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect((await first).error).toBeInstanceOf(MoodleUnavailable);
+    expect(onTimeout).toHaveBeenCalledTimes(1);
+    await flush();
+    expect(calls).toHaveLength(2);
+    const cancel = vi.fn();
+    const late = new ReadableStream({ pull: () => new Promise(() => {}), cancel });
+    calls[0]?.respond(new Response(late, { status: 200 }));
+    await flush();
+    expect(cancel).toHaveBeenCalledTimes(1);
+    calls[1]?.respond();
+    await next;
+  });
+
+  it('falls back to MAX_IN_FLIGHT for a maxInFlight that is not a number', async () => {
+    const { session, calls } = setup({ maxInFlight: Number.NaN });
+    const pages = ['/a', '/b', '/c'].map((p) => session.page(p));
+    await flush();
+    expect(calls).toHaveLength(2);
+    for (const c of calls) c.respond();
+    await flush();
+    calls[2]?.respond();
+    await Promise.all(pages);
+  });
+});

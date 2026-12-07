@@ -1,16 +1,18 @@
 /**
  * The web session transport (WebSession): one user's MoodleSession cookie + sesskey against MOODLE_URL.
  * Ajax calls of one tick share one /lib/ajax/service.php POST; pages are fetched without automatic redirects (each
- * hop is checked: the cookie only ever goes to baseUrl) and memoised by path. Never logs cookies, sesskeys or bodies.
+ * hop is checked: the cookie only ever goes to baseUrl) and memoised by path; every request goes through the
+ * request line (request-line.ts). Never logs cookies, sesskeys or bodies.
  */
 
-import { InvalidInput, MoodleError, MoodleUnavailable, NeedsReconnect, WmmError } from '../../errors';
+import { InvalidInput, MoodleBusy, MoodleError, MoodleUnavailable, NeedsReconnect, WmmError } from '../../errors';
 import { isWriteCall, trackWrite } from '../client';
 import { MOODLE_URL } from '../launch';
 import { sessionCookie } from '../wire';
 import { batches, batchFailure, type Pending, settle } from './ajax-batch';
 import { pageConfig } from './html';
 import { maintenanceError, pageError, underMaintenance } from './page-errors';
+import { arrived, best, discard, RequestLine, type Timing } from './request-line';
 import type { WebPage, WebRequest, WebSession } from './types';
 
 export interface MoodleWebSessionOptions {
@@ -20,27 +22,31 @@ export interface MoodleWebSessionOptions {
   moodleUserId: number;
   baseUrl?: string;
   fetch?: typeof fetch;
-  /** Called before every HTTP request (the client's budget); throws BudgetExceeded. */
+  /** Runs as each request leaves the request line (the client's budget, busy check); a throw fails that one only. */
   charge: () => void;
-  timeoutMs?: number; // default 25_000 per request (headers and body)
+  timeoutMs?: number; // default 25_000 per request (headers and body), from the head of the line (request-line.ts)
+  maxInFlight?: number; // requests on the wire at once, default MAX_IN_FLIGHT
   /** Moodle rotated the cookie, or a (new) sesskey was read: store it. Best effort. */
   onUpdate?: (update: { cookie?: string; sesskey?: string }) => void | Promise<void>;
   /** Moodle sent the request to its login page: the session is over. Called once. */
   onEnded?: () => void | Promise<void>;
-  /** A request ran out of `timeoutMs` (we gave up; Moodle may still be running it). Best effort. */
-  onTimeout?: () => void;
+  /** A request ran out of time (Moodle may run on). Best effort; returning the busy mark (epoch ms) -> MoodleBusy. */
+  onTimeout?: () => number | undefined;
   /** A request took SLOW_MS or more, or ran out of time (diagnostics; path without query). Best effort. */
   onSlow?: (e: SlowRequest) => void;
 }
 
-export interface SlowRequest {
+export { MAX_IN_FLIGHT } from './request-line';
+
+interface SlowRequest extends Timing {
   method: string;
   path: string;
-  ms: number;
   /** null: no answer (timeout or network failure). */
   status: number | null;
-  timedOut: boolean;
 }
+
+/** What became of a request that went out: how long it took, its HTTP status, the busy mark of a timeout. */
+type Sent = { timing: Timing | null; status: number | null; mark?: number | undefined };
 
 /** Requests at least this slow are reported to onSlow. */
 const SLOW_MS = 10_000;
@@ -64,10 +70,6 @@ interface Answer {
   cookie: string | null;
 }
 
-const discard = (res: Response) => {
-  res.body?.cancel().catch(() => {});
-};
-
 /** A 5xx answer: Moodle's maintenance page (always 503) says so; anything else is just unreachable. */
 async function unavailable(res: Response): Promise<MoodleUnavailable> {
   if (res.status !== 503) {
@@ -76,14 +78,6 @@ async function unavailable(res: Response): Promise<MoodleUnavailable> {
   }
   return maintenanceError(await res.text().catch(() => '')) ?? new MoodleUnavailable();
 }
-
-const best = (f: () => unknown) => {
-  try {
-    Promise.resolve(f()).catch(() => {});
-  } catch {
-    /* best effort */
-  }
-};
 
 /** A page address safe to show the user: no sesskey (forms and confirmations carry it in the query). */
 function userUrl(url: string): string {
@@ -108,6 +102,7 @@ export class MoodleWebSession implements WebSession {
   /** Read-only ajax answers by (function, args), like the GET page memo; a write clears both. */
   private readonly reads = new Map<string, Promise<unknown>>();
   private queue: Pending[] = [];
+  private readonly line: RequestLine;
 
   constructor(opts: MoodleWebSessionOptions) {
     this.opts = opts;
@@ -118,6 +113,7 @@ export class MoodleWebSession implements WebSession {
     this.origin = new URL(this.baseUrl).origin;
     this.doFetch = opts.fetch ?? ((input, init) => globalThis.fetch(input, init));
     this.timeoutMs = opts.timeoutMs ?? 25_000;
+    this.line = new RequestLine(opts.maxInFlight);
   }
 
   /** Requests that may have changed Moodle (see MoodleApi.writesSent). */
@@ -128,9 +124,10 @@ export class MoodleWebSession implements WebSession {
   // ------------------------------------------------------------------ transport
 
   /**
-   * One request with the cookie to a baseUrl URL: charged, never following redirects, `read` under the deadline.
-   * Network failures, timeouts and 5xx -> MoodleUnavailable. A rotated cookie is not taken from here: the caller
-   * stores it once the answer passed its checks (a dead session's answer carries a visitor cookie).
+   * One request with the cookie to a baseUrl URL through the request line (charged as it leaves the line), never
+   * following redirects, `read` under the deadline and in its place on the wire. Network failures, timeouts and 5xx
+   * -> MoodleUnavailable (a timeout -> MoodleBusy when onTimeout returns the busy mark). A rotated cookie is not taken
+   * from here: the caller stores it once the answer passed its checks (a dead session's answer carries a visitor one).
    */
   private async exchange<T>(
     url: string,
@@ -140,36 +137,47 @@ export class MoodleWebSession implements WebSession {
   ): Promise<T> {
     if (this.ended) throw new NeedsReconnect(ENDED_MSG);
     if (new URL(url).origin !== this.origin) throw new InvalidInput('Only Waseda Moodle pages can be fetched.');
-    this.opts.charge();
-    const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), timeoutMs);
-    const started = Date.now();
-    let status: number | null = null;
+    const sent: Sent = { timing: null, status: null };
     try {
-      const headers = { ...(init.headers as Record<string, string> | undefined), Cookie: this.cookie };
-      const res = await this.doFetch(url, { ...init, headers, redirect: 'manual', signal: ac.signal });
-      status = res.status;
-      if (res.status >= 500) throw await unavailable(res);
-      return await read(res);
+      return await this.line.run({
+        timeoutMs,
+        ready: () => {
+          if (this.ended) throw new NeedsReconnect(ENDED_MSG);
+          this.opts.charge();
+        },
+        send: async (signal) => {
+          const headers = { ...(init.headers as Record<string, string> | undefined), Cookie: this.cookie };
+          const res = arrived(await this.doFetch(url, { ...init, headers, redirect: 'manual', signal }), signal);
+          sent.status = res.status;
+          if (res.status >= 500) throw await unavailable(res);
+          return read(res);
+        },
+        settled: (timing) => this.noteSent(sent, timing, url, init.method ?? 'GET'),
+      });
     } catch (e) {
-      if (ac.signal.aborted) best(() => this.opts.onTimeout?.());
+      if (!sent.timing) throw e; // refused before sending (charge, ended)
+      if (typeof sent.mark === 'number') throw new MoodleBusy(sent.mark);
       throw e instanceof WmmError ? e : new MoodleUnavailable();
-    } finally {
-      clearTimeout(timer);
-      this.reportSlow(url, init.method ?? 'GET', { ms: Date.now() - started, status, timedOut: ac.signal.aborted });
     }
   }
 
-  private reportSlow(url: string, method: string, r: Pick<SlowRequest, 'ms' | 'status' | 'timedOut'>): void {
-    if (!this.opts.onSlow || (r.ms < SLOW_MS && !r.timedOut)) return;
-    best(() => this.opts.onSlow?.({ method, path: new URL(url).pathname, ...r }));
+  /**
+   * Records a request that went out, before the line lets the next one go: a timeout tells the owner at once (its busy
+   * mark then stops the queued requests at their charge), slow requests go to onSlow.
+   */
+  private noteSent(sent: Sent, timing: Timing, url: string, method: string): void {
+    sent.timing = timing;
+    if (timing.timedOut) sent.mark = best(() => this.opts.onTimeout?.());
+    if (!this.opts.onSlow || (timing.ms < SLOW_MS && !timing.timedOut)) return;
+    const slow = { method, path: new URL(url).pathname, ...timing, status: sent.status };
+    best(() => this.opts.onSlow?.(slow));
   }
 
   /**
    * The raw answer (headers within the deadline, body streamed) of one request with the cookie: file downloads and
    * uploads. `url` must be on baseUrl. Redirects are not followed (check them with checkLocation). The deadline
-   * (default: the session's) runs until the response headers. Store a rotated cookie with acceptCookie once the
-   * answer is known to be good.
+   * (default: the session's) and the place in the line end with the headers (Moodle has released the session then).
+   * Store a rotated cookie with acceptCookie once the answer is known to be good.
    */
   send(url: string, init: RequestInit & { duplex?: 'half' }, timeoutMs?: number): Promise<Response> {
     return this.exchange(url, init, async (res) => res, timeoutMs);
